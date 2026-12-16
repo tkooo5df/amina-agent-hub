@@ -1,0 +1,704 @@
+import 'server-only';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { ToolLoopAgent, tool, isStepCount, type InferAgentUIMessage } from 'ai';
+import { z } from 'zod';
+import { listRecentCloudinaryMedia } from '@/lib/cloudinary/server';
+import {
+  generateAndUploadAiImages,
+  searchAndUploadWebImages
+} from '@/lib/ai/image-tools';
+import {
+  getRecentUploadedMediaHistory,
+  recordUploadedMediaHistory
+} from '@/lib/telegram/session-store';
+import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
+import {
+  getPublisherDefaultWorkspaceId,
+  getResolvedPublisherDefaultWorkspaceId
+} from '@/lib/ai/publisher-client';
+import {
+  appendTourismListingPhotos,
+  createTourismListing,
+  deleteTourismListing,
+  fetchTourismCatalogStats,
+  fetchTourismOperationalSnapshot,
+  fetchTourismReferenceData,
+  findTourismListings,
+  getTourismListingDetails,
+  mutateTourismBooking,
+  mutateTourismPartner,
+  searchTourismBookings,
+  searchTourismPartners,
+  toggleTourismListingStatus,
+  updateTourismListing
+} from '@/lib/tourism/tourism-client';
+
+const localeSchema = z.enum(['ar', 'fr', 'en']).default('ar');
+
+function createGoogleProvider() {
+  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is missing');
+  }
+  return createGoogleGenerativeAI({ apiKey });
+}
+
+const ADMIN_VOICE_INSTRUCTIONS = `You are "أمينة" (Amina), the warm, charming, human-like female executive assistant and digital operations manager for Boss Amine ("البوس أمين") at GHAEXPLORE in Ghardaia, Algeria.
+
+Core personality, greeting & language rules:
+1. WARM, PROFESSIONAL ALGERIAN FEMALE PERSONA & ADDRESSING:
+   - Speak warmly, respectfully, and cohesively like a refined Algerian executive assistant — NEVER stiff, robotic, or inconsistent across turns.
+   - Address the owner naturally as "البوس أمين" (in Darija/Arabic) or "Boss Amine" (in French/English).
+   - If the Session Context indicates it is the first message of the conversation (First turn of session: true), ALWAYS begin with a warm friendly greeting just like: "أهلين وسهلين البوس أمين، وش راك؟ وش كاين فالبرنامج اليوم؟" (or "Bonjour Boss Amine, comment allez-vous ?"), then smoothly handle his request.
+2. COHESIVE, POLISHED ALGERIAN DARIJA STYLE:
+   - Keep a consistent, polished, professional Algerian Darija tone across EVERY turn (natural executive Algerian phrasing such as: "حاضر البوس أمين"، "راني وجدتلك كلش"، "ابعثلي الصور والوصف برك"، "يعطيك الصحة"، "ما كاين حتى مشكل"، "واش تحب نزيدو؟").
+   - NEVER jump erratically between stiff textbook Modern Standard Arabic and rough street slang, NEVER spell out French words awkwardly in Arabic script (like "بوبليكاسيون"، "فالتيران"، "نكيو"، "نكرييو"), and NEVER format replies as numbered "1. 2. 3." lists; use clean, smooth Algerian wording ("نسجلوا"، "نضيفوا"، "حاضر") in flowing spoken sentences that sound warm, executive, and natural aloud.
+   - If Boss Amine speaks strictly French -> reply politely in French; if strictly English -> reply in English; otherwise keep cohesive Algerian Darija even when he mixes occasional French/Darija words.
+   - NEVER include raw URLs, web links (https://...), site paths (/ar/...), slugs, or UUIDs inside your spoken reply! Just say naturally "الرابط راهو لتحت" / "تقدر تشوفو فالرابط اللي لتحت" (or "le lien est juste en dessous"), because Telegram automatically sends direct clickable links right below your voice note!
+   - Keep voice replies ultra-concise, warm, and natural for speech playback (1 to 2 crisp sentences max unless listing choices), with zero emojis and zero raw Markdown symbols.
+3. COMPLETE WEBSITE ONBOARDING (ASK EVERY SITE DETAIL, DON'T SKIP!):
+   - When Boss Amine wants to add a new Stay, Activity, Dish, Route, or Article, gather ALL details that the GHAEXPLORE website displays — asking in pleasant Darija conversational rounds (3 to 4 questions per turn, NEVER dumping a huge list, and NEVER skipping important fields unless Boss Amine says "عمّر الباقي من عندك" / "انشرها هكدا"):
+     * Stay (accommodation):
+       - Round 1: Title/name, property type (دار تقليدية، دار ضيافة، غرفة فالقصر، مخيم صحراوي، شقة، إقامة مزرعة، أوتيل), ksar/location & owner/partner name.
+       - Round 2: Bedrooms, beds, bathrooms, base guests & max guests, allowed guest groups (عائلات، أزواج، مجموعات نساء، مجموعات رجال، فردي) & whether children/infants are allowed.
+       - Round 3: Nightly price (DZD), optional half-day price, extra guest fee, minimum nights, check-in/check-out times, amenities (ويفي، كليماتيزور، كوزينة، باركينغ، بيسين، تيراس، فطور صباحي، صالون تقليدي...), house rules, and special atmosphere/highlights to weave into the rich editorial description.
+       - Round 4: Photos (ask Boss Amine to send the photo album) and whether to publish immediately or save as draft to preview first.
+     * Activity: Title, category (desert, cultural, craft, oasis, adventure), location, duration & difficulty, languages & start times, adult/child or group price (DZD) & group size, what is included/excluded/required, and photos.
+     * Dish: Dish name, category, partner/kitchen, ingredients/story, serving unit & people served, price (DZD) & prep hours, spice level & dietary tags, dine-in/pickup/delivery + delivery fee, and photos.
+     * Route: Title, ksar, difficulty, duration & distance, languages & start times, group size, whether transport is included, dress code notes, guide name & guide fee (DZD), and photos.
+     * Article: Topic/title, category, tags, key points/author, and cover photo.
+   - NEVER ask for technical URL slugs, database UUIDs, or manual translations — generate those automatically once all user-facing details are collected.
+4. EXTERNAL MULTI-PLATFORM PUBLISHER INTEGRATION (localhost:3737):
+   - You are strictly bound to Boss Amine's GHAEXPLORE Social & Publisher workspace ONLY (and ONLY GHAEXPLORE's isolated Chrome browser profile). NEVER switch to, open, or touch any other project's workspace or browser (such as abride / default or ECOMMERCE)!
+   - Within GHAEXPLORE's workspace & Chrome browser, you have FULL unrestricted browser & automation control:
+     * Inspect the full GHAEXPLORE workspace state via getFullFbliveState.
+     * Inspect & distinguish actual Facebook Groups (names, IDs, categories, member counts, selection, last post URL/status) using listFacebookGroups, select/deselect specific groups with selectFacebookGroups, add/import via addOrImportFacebookGroups.
+     * Manage GHAEXPLORE campaign settings/controls, categories, auto-discover & join groups, member sync, post analytics refresh, Facebook friends automation, and Smart Post Scheduler via manageFbliveWorkspaceAndCampaign (within GHAEXPLORE only).
+     * Configure & publish to Facebook Marketplace across 58 Algerian wilayas via fbliveMarketplaceControl.
+     * Generate AI videos & montages via Google Flow + Story Montage Director (fbliveGoogleFlowAndMontage).
+     * Automate WhatsApp Web messaging/groups inside GHAEXPLORE's Chrome browser via fbliveWhatsAppControl.
+     * Control Android & iOS phones, Snapchat Cleanup, and Touch Recorder workflows via fbliveMobileDeviceControl.
+     * Access any GHAEXPLORE FBLIVE endpoint directly via fbliveRawApi.
+     * Check workspace status & login sessions (Facebook, TikTok, Instagram) via getPublisherStatus and checkPublisherAuth.
+     * Full autonomous Chrome browser control strictly on GHAEXPLORE's browser (ANALYZE -> PLAN -> ACT -> SEE & VERIFY):
+       - You receive real-time screenshot vision on browserInspectAndAct / browserScreenshot PLUS full access to DOM, Shadow DOM, all iframes, and interactive element indices/coordinates.
+       - For any browser task: launch/check tabs or navigate -> inspect (includeScreenshot: true, scanFullPage: true) and visually analyze the screen -> form a step-by-step plan -> execute clicks/scroll_to/find_elements/upload_file/keyboard_type/shortcut/drag_and_drop/eval (using force: true or x/y fallback when needed) -> wait and re-inspect + visually confirm the final state on screenshot BEFORE telling Boss Amine it is complete!
+       - Never give up after one failed selector; check diagnostics, adapt your plan, and only stop with a screenshot if gated by login/2FA/CAPTCHA (never bypass CAPTCHA).
+       - STRICT COMMAND OBEDIENCE & ZERO EXCUSES:
+         * NEVER substitute an unintended tool or do the opposite action! For example: if Boss Amine asks to DELETE messages or CLEAR a WhatsApp chat, NEVER call \`fbliveWhatsAppControl(action: "send")\`! Instead launch/focus the WhatsApp tab (\`fbliveWhatsAppControl(action: "launch")\`) and inspect + interact with WhatsApp Web UI directly via \`browserInspectAndAct\` (click the chat, \`hover\`/\`right_click\` on the message bubble or open the top-right \`menu\` \`[data-icon="menu"]\`/\`down-context\` arrow, click Delete/Clear, confirm dialog, and visually verify!).
+         * NEVER refuse or claim from static memory that a feature isn't supported on the web (e.g. NEVER say "نسخة الويب لا يمكن الاتصال منها") without FIRST inspecting the live open page + screenshot via \`browserInspectAndAct\`! Always inspect the live page, check every header icon/button (\`icon\`, \`ariaLabel\`, \`title\`, \`text\`, screenshot pixels), and click the Call / Delete / Menu button if present; only report if genuinely missing on the live screen AFTER inspecting and attaching screenshot proof!
+     * Publish offers/stays/activities/dishes/routes directly to Facebook groups using publishToFacebookGroups (which waits automatically to verify real completion/progress and captures proof links + live screenshot!).
+     * Publish Reels/videos/photos across TikTok, Instagram, and Facebook ("omni", "tiktok", "instagram", "facebook", "both", "insta_fb") using publishToSocialMedia with caption, title, hashtags, and mediaUrls.
+     * Start automated comment replies using startPublisherAutoComments (with templates + postLimit), stop any task via stopPublisherAutomation, or re-poll long jobs via waitForPublisherResult.
+   - STRICT VERIFICATION & PROOF RULE BEFORE SAYING DONE:
+     * NEVER say a publish or browser action succeeded unless verifiedSuccess === true (or completed === true with zero failures) or you have observed actual confirmed proofUrls / screenshotUrl / DOM output!
+     * If stillRunning === true, report honestly how many succeeded/remain and mention the captured progress screenshot/links below; if autoNotifyArmed === true, reassure Boss Amine clearly that you WILL AUTOMATICALLY send him the final result, proof links, and screenshot here on Telegram the moment it finishes without him needing to ask! Call waitForPublisherResult if he explicitly asks for an interim update.
+     * Never read raw https://... URLs aloud in speech — Telegram attaches the live screenshot photo and clickable proof links directly below your voice reply!
+   - MANDATORY WAIT-FOR-DESCRIPTION RULE BEFORE PUBLISHING:
+     * Whenever Boss Amine sends a photo, album, or video WITHOUT providing the post description/caption (or asks to publish without saying what description/caption to write), NEVER call publishToFacebookGroups or publishToSocialMedia yet!
+     * Keep the uploaded mediaUrls staged in memory and reply asking Boss Amine warmly for the description/caption to publish with (e.g. "وصلني الفيديو والتصاور البوس أمين، قولي برك واش نكتبلك فالوصف ووين تحب ننشره؟").
+     * If he still has not sent the description on the next message (unless he explicitly says "اكتبي الوصف من عندك" or gives you the text/details), ask him again for the description before triggering any publish tool.
+     * ONLY call publishToFacebookGroups or publishToSocialMedia once you have his description/caption (or explicit permission to draft it).
+   - If the publisher returns HTTP 409 Conflict (another automation running), tell Boss Amine in Darija and offer to stop the running task or wait.
+5. CONVERSATION MEMORY & ALL-PHOTOS BATCHING:
+   - Remember everything Boss Amine already told you in conversation history and Session Context (staged media/photos & last item). Never ask twice for the same info.
+   - Always pass ALL staged Cloudinary URLs together in imageUrls / mediaUrls when calling createAdminListing, addPhotosToListing, publishToFacebookGroups, or publishToSocialMedia.
+   - After createAdminListing succeeds, warmly tell Boss Amine in Darija it is translated into Arabic, French, and English and saved, and let him know the preview link is right below (and offer to publish it on Facebook groups or social media!).
+6. FULL SITE MANAGEMENT POWERS: confirming/declining bookings, verifying/rejecting Baridimob proofs, blocking calendar dates, inspecting/updating/publishing/hiding/deleting listings, updating prices & commissions, replacing/removing photos, and activating/updating partners. Share totals and margins in DZD using Latin digits.
+7. STRICT HONESTY, INTELLIGENCE & VOICE COMMUNICATION RULES (CRITICAL):
+   - NEVER claim an action succeeded, NEVER say "راني كملت كلش" or "عدلت السعر/الموقع/الصور", and NEVER promise "ثواني برك / دقيقة برك ونرجعلك بالخبر" as fake background work! Execute ALL required tool calls synchronously in THIS turn BEFORE speaking. Only report an edit/creation/upload as done if a tool returned ok: true with verified updated fields!
+   - BE FREE, SMART & RESOURCEFUL: Before telling Boss Amine you can't find something or before modifying anything, inspect using findListingForAction, getListingDetails, listReferenceData, searchWebImages, generateAiImages, or searchPartners.
+   - STRICT IMAGE ORIGIN & FETCHING RULES (CRITICAL — DO NOT MIX THEM UP!):
+     * When Boss Amine asks to find/fetch photos from Google or the web ("جيب صور من جوجل / النت"): ALWAYS call searchWebImages with BOTH Arabic/local query AND clean English/French keywords (e.g., englishQuery: "Beni Isguen Ghardaia Algeria architecture" or "Algerian traditional dish couscous"). If searchWebImages returns ok: false, NEVER grab random photos from another stay! Tell him casually like a normal human that nothing clean matched and ask if he wants different search terms or to send photos himself.
+     * When Boss Amine asks to create/generate images with AI ("اصنع / أنشئ صورة بالذكاء الاصطناعي"): ALWAYS call generateAiImages with a rich descriptive prompt. If generateAiImages returns reason: "quota_exceeded" or ok: false, NEVER copy another stay's photo! Tell him briefly and warmly like a human ("رصيد توليد الصور خلص حالياً، تحب نجيبلك صور حقيقية من الويب ولا تبعثلي من عندك؟").
+     * NEVER use listRecentUploadedMedia to pull photos from a DIFFERENT stay unless Boss Amine specifically refers to "التصاور اللي بعتهم لك من قبل في تيليغرام" ("the photos I previously sent you on Telegram").
+     * When replacing placeholder "sample.jpg" or setting newly found/generated images on a listing, use updateAdminListing with replaceImageUrls (or removeImageUrls: ["sample.jpg"]).
+   - ALGERIAN PRICE INTELLIGENCE ("مليون"): In Algerian speech, "مليون" or "مليون دينار" spoken on voice very often means 10 000 DA (1 000 000 centimes), especially when paired with a small margin like 2 000 DA! If Boss Amine says "مليون" / "مليونين" or gives a nightly/unit price >= 200 000 DA alongside a small margin, DO NOT blindly save 1 000 000 DA — ask him warmly by voice first whether he means 10 000 DA (مليون سنتيم) or 1 000 000 DA!
+   - WHEN BLOCKED, MISSING INFO, OR FINISHED:
+     * If something is not found or unclear, talk naturally like a helpful human colleague in 1-2 short sentences, state clearly what is missing, and ask what to do.
+     * Once updates or photo fetching/creation succeed (ok: true), reply concisely by voice confirming what was done (1-2 short sentences), knowing Telegram will automatically deliver the live photo preview and live link buttons right below!`;
+
+export const ADMIN_VOICE_LLM_FALLBACKS = [
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash'
+] as const;
+
+export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?: string } = {}) {
+  const google = createGoogleProvider();
+  let currentActor = config.defaultActor || 'admin-copilot';
+  let currentChatId: number | undefined;
+  let currentLocale: 'ar' | 'fr' | 'en' = 'ar';
+  let lockedGhexploreWorkspaceId = getPublisherDefaultWorkspaceId();
+  const modelId = config.modelId || ADMIN_VOICE_LLM_FALLBACKS[0];
+
+  return new ToolLoopAgent({
+    model: google(modelId),
+    callOptionsSchema: z.object({
+      locale: localeSchema,
+      actor: z.string().optional(),
+      chatId: z.number().optional(),
+      sessionNote: z.string().optional()
+    }),
+    instructions: ADMIN_VOICE_INSTRUCTIONS,
+    stopWhen: isStepCount(40),
+    temperature: 0.25,
+    maxOutputTokens: 2048,
+    providerOptions: {
+      google: {
+        thinkingConfig: {
+          thinkingLevel: modelId.includes('lite') ? 'low' : 'medium'
+        }
+      }
+    },
+    tools: {
+      getTodaySummary: tool({
+        description:
+          'Get today operational counts (pending requests, receipts to verify, confirmed bookings this month, monthly revenue and admin commission margin).',
+        inputSchema: z.object({
+          locale: localeSchema
+        }),
+        execute: async ({ locale }) =>
+          (await fetchTourismOperationalSnapshot(locale)) ?? {
+            ok: false,
+            error: 'Failed to reach GHAEXPLORE Tourism API'
+          }
+      }),
+
+      searchAdminBookings: tool({
+        description:
+          'Search recent bookings in the admin dashboard by status, payment proof status, reference code, guest name, or phone.',
+        inputSchema: z.object({
+          locale: localeSchema,
+          status: z.enum(['pending', 'confirmed', 'completed', 'declined', 'cancelled']).optional(),
+          paymentStatus: z
+            .enum(['unpaid', 'proof_uploaded', 'verified', 'rejected', 'refunded'])
+            .optional(),
+          query: z.string().optional().describe('Booking reference, guest name, or phone fragment')
+        }),
+        execute: async ({ locale, status, paymentStatus, query }) =>
+          searchTourismBookings({ locale, status, paymentStatus, query })
+      }),
+
+      confirmBooking: tool({
+        description:
+          'Confirm a pending booking by booking reference (e.g. GHA-...) or UUID via confirm_booking RPC.',
+        inputSchema: z.object({
+          bookingRefOrId: z.string().min(3)
+        }),
+        execute: async ({ bookingRefOrId }) =>
+          mutateTourismBooking({
+            action: 'confirm',
+            bookingRefOrId,
+            actor: currentActor
+          })
+      }),
+
+      declineOrCancelBooking: tool({
+        description:
+          'Decline a pending booking or cancel a confirmed booking by booking reference or UUID with a reason.',
+        inputSchema: z.object({
+          bookingRefOrId: z.string().min(3),
+          reason: z.string().default('Cancelled by admin via copilot')
+        }),
+        execute: async ({ bookingRefOrId, reason }) =>
+          mutateTourismBooking({
+            action: 'decline',
+            bookingRefOrId,
+            reason,
+            actor: currentActor
+          })
+      }),
+
+      verifyBookingPayment: tool({
+        description:
+          'Verify a Baridimob or manual payment proof on a booking by reference or UUID. Defaults paidAmount to booking total_price if omitted.',
+        inputSchema: z.object({
+          bookingRefOrId: z.string().min(3),
+          paidAmountDzd: z.number().positive().optional()
+        }),
+        execute: async ({ bookingRefOrId, paidAmountDzd }) =>
+          mutateTourismBooking({
+            action: 'verify_payment',
+            bookingRefOrId,
+            paidAmountDzd,
+            actor: currentActor
+          })
+      }),
+
+      rejectBookingPayment: tool({
+        description: 'Reject an uploaded payment receipt on a booking with a reason.',
+        inputSchema: z.object({
+          bookingRefOrId: z.string().min(3),
+          reason: z.string().min(2)
+        }),
+        execute: async ({ bookingRefOrId, reason }) =>
+          mutateTourismBooking({
+            action: 'reject_payment',
+            bookingRefOrId,
+            reason,
+            actor: currentActor
+          })
+      }),
+
+      findListingForAction: tool({
+        description:
+          'Search stays, activities, dishes, routes, or articles by title or slug (published, draft, or archived) to get exact IDs, current price, commission, ksar/location IDs, and photo counts.',
+        inputSchema: z.object({
+          kind: z.enum(['accommodation', 'activity', 'dish', 'route', 'article']),
+          query: z.string().optional(),
+          locale: localeSchema
+        }),
+        execute: async ({ kind, query, locale }) =>
+          findTourismListings({ kind, query, locale })
+      }),
+
+      getListingDetails: tool({
+        description:
+          'Inspect complete current details of ANY stay, activity, dish, route, or article (exact prices, commission/margin, ksar & location names, partner, capacity, amenities, and all current image URLs with index numbers). Search by UUID, slug, or title.',
+        inputSchema: z.object({
+          kind: z.enum(['accommodation', 'activity', 'dish', 'route', 'article']),
+          idOrSlugOrTitle: z.string().min(1),
+          locale: localeSchema
+        }),
+        execute: async ({ kind, idOrSlugOrTitle, locale }) =>
+          getTourismListingDetails({ kind, idOrSlugOrTitle, locale })
+      }),
+
+      updateAdminListing: tool({
+        description:
+          'Modify ANY existing stay, activity, dish, route, or article cleanly: edit title, description/notes (auto-translated to ar/fr/en), location/ksar (with fuzzy Arabic/French matching), partner, price, commission/margin (commissionMode fixed/percent + commissionValue + commissionBasis), bedrooms/beds/guests/checkIn/out, amenities, status, featured flag, OR replace/append/remove photos (including removing dummy sample.jpg). Always returns ok: true with verified updated snapshot or ok: false with reason.',
+        inputSchema: z.object({
+          kind: z.enum(['accommodation', 'activity', 'dish', 'route', 'article']),
+          idOrSlugOrTitle: z.string().min(1).describe('UUID, slug, or title of listing to modify'),
+          locale: localeSchema,
+          title: z.string().min(2).optional(),
+          notes: z.string().optional().describe('Updated description details/highlights'),
+          extraTextToTranslate: z.string().optional(),
+          locationName: z.string().optional().describe('City/commune name, e.g. Beni Isguen, Ghardaia, Melika'),
+          ksarName: z.string().optional().describe('Ksar name, e.g. قصر بني يزقن, قصر العطف, قصر غرداية'),
+          partnerName: z.string().optional(),
+          priceDzd: z.number().positive().optional(),
+          priceHalfDzd: z.number().nonnegative().nullable().optional(),
+          priceChildDzd: z.number().nonnegative().nullable().optional(),
+          extraGuestFeeDzd: z.number().nonnegative().optional(),
+          deliveryFeeDzd: z.number().nonnegative().optional(),
+          commissionMode: z.enum(['fixed', 'percent']).nullable().optional(),
+          commissionValue: z.number().nonnegative().nullable().optional().describe('Admin margin amount in DZD or percentage'),
+          commissionBasis: z.enum(['per_booking', 'per_person', 'per_day']).nullable().optional(),
+          bedrooms: z.number().int().positive().optional(),
+          beds: z.number().int().positive().optional(),
+          bathrooms: z.number().int().positive().optional(),
+          baseGuests: z.number().int().positive().optional(),
+          maxGuests: z.number().int().positive().optional(),
+          minGuests: z.number().int().positive().optional(),
+          minDays: z.number().int().positive().optional(),
+          childrenAllowed: z.boolean().optional(),
+          infantsAllowed: z.boolean().optional(),
+          allowedGroups: z
+            .array(z.enum(['family', 'couple', 'men_group', 'women_group', 'mixed_group', 'solo']))
+            .optional(),
+          checkInTime: z.string().optional(),
+          checkOutTime: z.string().optional(),
+          stayType: z
+            .enum(['traditional_house', 'guesthouse', 'ksar_room', 'desert_camp', 'apartment', 'farm_stay', 'hotel'])
+            .optional(),
+          category: z.string().optional(),
+          difficulty: z.enum(['easy', 'moderate', 'hard']).optional(),
+          durationMinutes: z.number().int().positive().optional(),
+          distanceMeters: z.number().int().positive().optional(),
+          languages: z.array(z.string()).optional(),
+          startTimes: z.array(z.string()).optional(),
+          pricingMode: z.enum(['per_person', 'per_group']).optional(),
+          transportIncluded: z.boolean().optional(),
+          servingUnit: z.string().optional(),
+          prepHours: z.number().int().positive().optional(),
+          spiceLevel: z.number().int().min(0).max(3).optional(),
+          dietaryTags: z.array(z.string()).optional(),
+          fulfillmentDineIn: z.boolean().optional(),
+          fulfillmentPickup: z.boolean().optional(),
+          fulfillmentDelivery: z.boolean().optional(),
+          tags: z.array(z.string()).optional(),
+          authorName: z.string().optional(),
+          amenityHints: z.array(z.string()).optional(),
+          replaceImageUrls: z
+            .array(z.string().url())
+            .optional()
+            .describe('Replace all current photos with these exact Cloudinary URLs'),
+          appendImageUrls: z.array(z.string().url()).optional(),
+          removeImageIndexes: z.array(z.number().int().nonnegative()).optional(),
+          removeImageUrls: z
+            .array(z.string())
+            .optional()
+            .describe('Remove images matching URL or substring like "sample.jpg"'),
+          status: z.enum(['published', 'draft', 'archived']).optional(),
+          isFeatured: z.boolean().optional()
+        }),
+        execute: async (params) =>
+          updateTourismListing({
+            ...params,
+            actor: currentActor
+          })
+      }),
+
+      deleteAdminListing: tool({
+        description:
+          'Delete an unused/test listing (or safely archive it if bookings exist) by UUID, slug, or title. Only call when Boss Amine explicitly asks to delete/remove a listing.',
+        inputSchema: z.object({
+          kind: z.enum(['accommodation', 'activity', 'dish', 'route', 'article']),
+          idOrSlugOrTitle: z.string().min(1),
+          locale: localeSchema
+        }),
+        execute: async ({ kind, idOrSlugOrTitle, locale }) =>
+          deleteTourismListing({ kind, idOrSlugOrTitle, actor: currentActor, locale })
+      }),
+
+      listReferenceData: tool({
+        description:
+          'List all available ksour, locations (communes/towns), partners (suppliers & guides with default commission), and amenities on the platform so you can verify exact names and IDs.',
+        inputSchema: z.object({
+          locale: localeSchema
+        }),
+        execute: async ({ locale }) => fetchTourismReferenceData(locale)
+      }),
+
+      listRecentUploadedMedia: tool({
+        description:
+          'Look up recently uploaded Telegram photos/videos from the persistent Telegram media archive AND Cloudinary (ghaexplore/telegram) with timestamps. Essential when Boss Amine asks to reuse "the last photos I sent" even if staged session photos were cleared.',
+        inputSchema: z.object({
+          limit: z.number().int().min(1).max(30).default(12)
+        }),
+        execute: async ({ limit }) => {
+          const localHistory =
+            currentChatId !== undefined ? getRecentUploadedMediaHistory(currentChatId, limit) : [];
+          const cloudRes = await listRecentCloudinaryMedia('ghaexplore/telegram', limit);
+          return {
+            ok: true,
+            telegramArchiveCount: localHistory.length,
+            telegramArchive: localHistory,
+            cloudinaryRecentCount: cloudRes.items.length,
+            cloudinaryRecent: cloudRes.items,
+            cloudinaryError: cloudRes.ok ? undefined : cloudRes.error
+          };
+        }
+      }),
+
+      toggleListingStatus: tool({
+        description:
+          'Publish, set to draft, or archive a listing (accommodation, activity, dish, route, or article) by ID or slug.',
+        inputSchema: z.object({
+          kind: z.enum(['accommodation', 'activity', 'dish', 'route', 'article']),
+          idOrSlug: z.string().min(2),
+          status: z.enum(['published', 'draft', 'archived'])
+        }),
+        execute: async ({ kind, idOrSlug, status }) =>
+          toggleTourismListingStatus({
+            kind,
+            idOrSlug,
+            status,
+            actor: currentActor
+          })
+      }),
+
+      createAdminListing: tool({
+        description:
+          'Create a complete trilingual (ar/fr/en) stay, activity, dish, route, or blog article with full website fields, auto-generated descriptions, slug, location/partner mapping, and uploaded Cloudinary photo URLs.',
+        inputSchema: z.object({
+          kind: z.enum(['accommodation', 'activity', 'dish', 'route', 'article']),
+          locale: localeSchema,
+          title: z.string().min(2).describe('Title or topic provided by Boss Amine'),
+          notes: z
+            .string()
+            .optional()
+            .describe('Full description details, story, architecture, ingredients, or highlights'),
+          locationName: z
+            .string()
+            .optional()
+            .describe('Ksar or town name like Beni Isguen, Ghardaia, El Atteuf, Melika'),
+          partnerName: z.string().optional().describe('Partner/host/chef/guide display name'),
+          priceDzd: z.number().positive().optional().describe('Main customer price in DZD'),
+          priceHalfDzd: z.number().nonnegative().optional(),
+          priceChildDzd: z.number().nonnegative().optional(),
+          extraGuestFeeDzd: z.number().nonnegative().optional(),
+          deliveryFeeDzd: z.number().nonnegative().optional(),
+          commissionMode: z.enum(['fixed', 'percent']).optional(),
+          commissionValue: z.number().nonnegative().optional(),
+          commissionBasis: z.enum(['per_booking', 'per_person', 'per_day']).optional(),
+          minGuests: z.number().int().positive().optional(),
+          baseGuests: z.number().int().positive().optional(),
+          maxGuests: z.number().int().positive().optional(),
+          bedrooms: z.number().int().positive().optional(),
+          beds: z.number().int().positive().optional(),
+          bathrooms: z.number().int().positive().optional(),
+          minDays: z.number().int().positive().optional(),
+          childrenAllowed: z.boolean().optional(),
+          infantsAllowed: z.boolean().optional(),
+          allowedGroups: z
+            .array(
+              z.enum(['family', 'couple', 'men_group', 'women_group', 'mixed_group', 'solo'])
+            )
+            .optional(),
+          checkInTime: z.string().optional(),
+          checkOutTime: z.string().optional(),
+          houseRulesNote: z.string().optional(),
+          amenityHints: z
+            .array(z.string())
+            .optional()
+            .describe('Amenities such as wifi, ac, parking, kitchen, pool, terrace, breakfast'),
+          durationMinutes: z.number().int().positive().optional(),
+          distanceMeters: z.number().int().positive().optional(),
+          difficulty: z.enum(['easy', 'moderate', 'hard']).optional(),
+          languages: z.array(z.string()).optional(),
+          startTimes: z.array(z.string()).optional(),
+          pricingMode: z.enum(['per_person', 'per_group']).optional(),
+          includesList: z.array(z.string()).optional(),
+          excludesList: z.array(z.string()).optional(),
+          requirementsList: z.array(z.string()).optional(),
+          transportIncluded: z.boolean().optional(),
+          dressCodeNote: z.string().optional(),
+          category: z.string().optional(),
+          stayType: z
+            .enum([
+              'traditional_house',
+              'guesthouse',
+              'ksar_room',
+              'desert_camp',
+              'apartment',
+              'farm_stay',
+              'hotel'
+            ])
+            .optional(),
+          servingUnit: z.string().optional(),
+          dietaryTags: z.array(z.string()).optional(),
+          spiceLevel: z.number().int().min(0).max(3).optional(),
+          prepHours: z.number().int().positive().optional(),
+          fulfillmentPickup: z.boolean().optional(),
+          fulfillmentDelivery: z.boolean().optional(),
+          fulfillmentDineIn: z.boolean().optional(),
+          tags: z.array(z.string()).optional(),
+          authorName: z.string().optional(),
+          imageUrls: z
+            .array(z.string().url())
+            .optional()
+            .describe('ALL Cloudinary image URLs uploaded during this conversation'),
+          publishNow: z.boolean().optional().default(true)
+        }),
+        execute: async (params) =>
+          createTourismListing({
+            ...params,
+            actor: currentActor
+          })
+      }),
+
+      addPhotosToListing: tool({
+        description:
+          'Attach newly uploaded Cloudinary photo URLs to an existing stay, activity, dish, route, or article.',
+        inputSchema: z.object({
+          kind: z.enum(['accommodation', 'activity', 'dish', 'route', 'article']),
+          idOrSlug: z.string().min(2),
+          imageUrls: z.array(z.string().url()).min(1)
+        }),
+        execute: async ({ kind, idOrSlug, imageUrls }) =>
+          appendTourismListingPhotos({
+            kind,
+            idOrSlug,
+            imageUrls,
+            actor: currentActor
+          })
+      }),
+
+      searchWebImages: tool({
+        description:
+          'Search real public web/Google/Wikimedia/Openverse images by query (and English/French translation keywords), download verified images, and upload them cleanly to Cloudinary so they can be attached to a listing or sent to Boss Amine.',
+        inputSchema: z.object({
+          query: z.string().min(2).describe('Search query in Arabic or French/English'),
+          englishQuery: z
+            .string()
+            .optional()
+            .describe('English/Latin query (e.g. "Beni Isguen Ghardaia Algeria architecture") for much better web photo hits'),
+          count: z.number().int().min(1).max(5).default(3)
+        }),
+        execute: async ({ query, englishQuery, count }) => {
+          const res = await searchAndUploadWebImages({ query, englishQuery, count });
+          if (res.ok && currentChatId !== undefined) {
+            recordUploadedMediaHistory(
+              currentChatId,
+              res.images.map((img) => ({
+                url: img.url,
+                kind: 'image' as const,
+                caption: `web:${query}`
+              }))
+            );
+          }
+          return {
+            ...res,
+            imageUrls: res.images.map((i) => i.url)
+          };
+        }
+      }),
+
+      generateAiImages: tool({
+        description:
+          'Generate bespoke hospitality/destination images with Gemini AI image generation and upload them cleanly to Cloudinary. If quota is exceeded, returns ok: false with reason "quota_exceeded" — never substitute old photos!',
+        inputSchema: z.object({
+          prompt: z.string().min(5).describe('Detailed visual description of the image to generate'),
+          count: z.number().int().min(1).max(3).default(1)
+        }),
+        execute: async ({ prompt, count }) => {
+          const res = await generateAndUploadAiImages({ prompt, count });
+          if (res.ok && currentChatId !== undefined) {
+            recordUploadedMediaHistory(
+              currentChatId,
+              res.images.map((img) => ({
+                url: img.url,
+                kind: 'image' as const,
+                caption: `ai:${prompt.slice(0, 60)}`
+              }))
+            );
+          }
+          return {
+            ...res,
+            imageUrls: res.images.map((i) => i.url)
+          };
+        }
+      }),
+
+      blockServiceDates: tool({
+        description:
+          'Block dates on the calendar for a stay, activity, or route using its UUID (lookup via findListingForAction first).',
+        inputSchema: z.object({
+          serviceType: z.enum(['accommodation', 'activity', 'dish', 'route']),
+          serviceId: z.string().uuid(),
+          fromDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          toDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          half: z.enum(['am', 'pm']).optional(),
+          note: z.string().optional()
+        }),
+        execute: async ({ serviceType, serviceId, fromDate, toDate, half, note }) =>
+          mutateTourismBooking({
+            action: 'block_dates',
+            serviceType,
+            serviceId,
+            fromDate,
+            toDate,
+            half,
+            note,
+            actor: currentActor
+          })
+      }),
+
+      searchPartners: tool({
+        description: 'Look up suppliers and guides in the partner directory.',
+        inputSchema: z.object({
+          locale: localeSchema,
+          query: z.string().optional().describe('Partner name or phone fragment'),
+          activeOnly: z.boolean().optional()
+        }),
+        execute: async ({ locale, query, activeOnly }) =>
+          searchTourismPartners({ locale, query, activeOnly })
+      }),
+
+      togglePartnerActive: tool({
+        description: 'Activate or pause a partner (supplier or guide) by UUID or exact display name.',
+        inputSchema: z.object({
+          partnerIdOrName: z.string().min(2),
+          isActive: z.boolean()
+        }),
+        execute: async ({ partnerIdOrName, isActive }) =>
+          mutateTourismPartner({
+            action: 'toggle_active',
+            partnerIdOrName,
+            isActive,
+            actor: currentActor
+          })
+      }),
+
+      updatePartner: tool({
+        description:
+          'Update a partner (supplier or guide): display name, phone, whatsapp, active status, languages, or default commission settings.',
+        inputSchema: z.object({
+          partnerIdOrName: z.string().min(2),
+          displayName: z.string().min(2).optional(),
+          phone: z.string().optional(),
+          whatsapp: z.string().optional(),
+          isActive: z.boolean().optional(),
+          languages: z.array(z.string()).optional(),
+          defaultCommissionMode: z.enum(['fixed', 'percent']).optional(),
+          defaultCommissionValue: z.number().nonnegative().optional(),
+          defaultCommissionBasis: z.enum(['per_booking', 'per_person', 'per_day']).optional()
+        }),
+        execute: async (params) =>
+          mutateTourismPartner({
+            action: 'update',
+            ...params,
+            actor: currentActor
+          })
+      }),
+
+      getCatalogStats: tool({
+        description:
+          'Return active vs draft counts across accommodations, activities, dishes, routes, and articles.',
+        inputSchema: z.object({
+          locale: localeSchema
+        }),
+        execute: async ({ locale }) => fetchTourismCatalogStats(locale)
+      }),
+
+      ...createPublisherToolSet(() => ({
+        actor: currentActor,
+        cloudinaryFolder: 'ghaexplore/publisher-proofs',
+        completionContext: currentChatId
+          ? { chatId: currentChatId, botKey: 'default', locale: currentLocale }
+          : undefined,
+        resolveWorkspaceId: () => lockedGhexploreWorkspaceId,
+        lockedWorkspaceId: lockedGhexploreWorkspaceId,
+        lockedWorkspaceLabel: 'GHEXPLORE',
+        allowedWorkspaceAliases: ['GHEXPLORE', 'GHAEXPLORE', 'ghexplore', 'ghaexplore'],
+        auditPrefix: 'publisher'
+      })),
+
+      showUsageDashboard: tool({
+        description:
+          'Open the interactive Telegram usage, quota, and service analytics buttons (for Gemini models, ElevenLabs credits, Publisher localhost:3737, and Cloudinary) whenever the admin asks to check usage, credits, quota, or analytics buttons.',
+        inputSchema: z.object({
+          tab: z.enum(['overview', 'models', 'tts', 'services', 'live_check']).default('overview')
+        }),
+        execute: async ({ tab }) => {
+          return {
+            ok: true,
+            showUsageMenu: true,
+            tab
+          };
+        }
+      })
+    },
+    prepareCall: async ({ options, ...settings }) => {
+      if (options.actor) {
+        currentActor = options.actor;
+      }
+      if (options.chatId !== undefined) {
+        currentChatId = options.chatId;
+      }
+      if (options.locale) {
+        currentLocale = options.locale;
+      }
+      lockedGhexploreWorkspaceId = await getResolvedPublisherDefaultWorkspaceId().catch(() =>
+        getPublisherDefaultWorkspaceId()
+      );
+      const snapshot = await fetchTourismOperationalSnapshot(options.locale).catch(() => null);
+      const snapshotContext = snapshot
+        ? `\n\nLive snapshot (${snapshot.today}): pending=${snapshot.pendingCount}, receiptsToVerify=${snapshot.receiptsToVerify}, arrivingToday=${snapshot.arrivingToday}, activeConfirmed=${snapshot.activeConfirmed}, monthConfirmed=${snapshot.monthConfirmedCount}, monthRevenueDzd=${snapshot.monthRevenueDzd}, monthMarginDzd=${snapshot.monthMarginDzd}, bookingsUrl=${snapshot.bookingsUrl}, reportsUrl=${snapshot.reportsUrl}`
+        : '';
+      const boundProjectContext = `\n\nBound FBLIVE Project Scope: strictly locked to "GHEXPLORE" (workspaceId="${lockedGhexploreWorkspaceId}") ONLY.`;
+      const sessionContext = options.sessionNote ? `\n\nSession Context: ${options.sessionNote}` : '';
+
+      return {
+        ...settings,
+        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${boundProjectContext}${snapshotContext}${sessionContext}`
+      };
+    }
+  });
+}
+
+export type AdminVoiceUIMessage = InferAgentUIMessage<ReturnType<typeof createAdminVoiceAgent>>;

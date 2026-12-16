@@ -1,0 +1,384 @@
+import 'server-only';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { ToolLoopAgent, tool, isStepCount, type InferAgentUIMessage } from 'ai';
+import { z } from 'zod';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/admin-voice';
+import {
+  generateAndUploadAiImages,
+  searchAndUploadWebImages
+} from '@/lib/ai/image-tools';
+import {
+  getRecentUploadedMediaHistory,
+  recordUploadedMediaHistory
+} from '@/lib/telegram/session-store';
+import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
+import {
+  getPublisherStatus,
+  type PublisherConnectionOverride
+} from '@/lib/ai/publisher-client';
+import type { Json } from '@/types/shared';
+
+const localeSchema = z.enum(['ar', 'fr', 'en']).default('ar');
+const PUBLISHER_BOT_SETTINGS_KEY = 'agent_hub_publisher_bot_config';
+
+export interface StoredPublisherBotConfig {
+  defaultWorkspaceId: string;
+  workspaceLabel: string;
+  projectBrief: string;
+  publisherBaseUrl: string;
+  publisherApiKey: string;
+  updatedAt?: string;
+}
+
+export interface SafePublisherBotConfig {
+  defaultWorkspaceId: string;
+  workspaceLabel: string;
+  projectBrief: string;
+  publisherBaseUrl: string;
+  hasCustomApiKey: boolean;
+  updatedAt?: string;
+}
+
+const DEFAULT_PUBLISHER_BOT_CONFIG: StoredPublisherBotConfig = {
+  defaultWorkspaceId: 'default',
+  workspaceLabel: 'abride',
+  projectBrief: '',
+  publisherBaseUrl: '',
+  publisherApiKey: ''
+};
+
+export function toPublisherConnection(
+  cfg: Pick<StoredPublisherBotConfig, 'publisherBaseUrl' | 'publisherApiKey'>
+): PublisherConnectionOverride | undefined {
+  const baseUrl = cfg.publisherBaseUrl?.trim();
+  const apiKey = cfg.publisherApiKey?.trim();
+  if (!baseUrl && !apiKey) return undefined;
+  return {
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(apiKey ? { apiKey } : {})
+  };
+}
+
+export function toSafePublisherBotConfig(cfg: StoredPublisherBotConfig): SafePublisherBotConfig {
+  return {
+    defaultWorkspaceId: cfg.defaultWorkspaceId,
+    workspaceLabel: cfg.workspaceLabel,
+    projectBrief: cfg.projectBrief,
+    publisherBaseUrl: cfg.publisherBaseUrl,
+    hasCustomApiKey: Boolean(cfg.publisherApiKey?.trim()),
+    updatedAt: cfg.updatedAt
+  };
+}
+
+let cachedBotConfig: { value: StoredPublisherBotConfig; fetchedAt: number } | null = null;
+
+export async function getStoredPublisherBotConfig(): Promise<StoredPublisherBotConfig> {
+  if (cachedBotConfig && Date.now() - cachedBotConfig.fetchedAt < 15000) {
+    return cachedBotConfig.value;
+  }
+  try {
+    const admin = createAdminClient();
+    const { data } = await admin
+      .from('site_settings')
+      .select('value')
+      .eq('key', PUBLISHER_BOT_SETTINGS_KEY)
+      .maybeSingle();
+    const raw = (data?.value as Partial<StoredPublisherBotConfig> | undefined) || {};
+    const rawKey = raw.publisherApiKey?.trim() || '';
+    const sanitizedKey = rawKey.startsWith('fbp_') ? rawKey : '';
+    const val: StoredPublisherBotConfig = {
+      defaultWorkspaceId: raw.defaultWorkspaceId?.trim() || DEFAULT_PUBLISHER_BOT_CONFIG.defaultWorkspaceId,
+      workspaceLabel: raw.workspaceLabel?.trim() || DEFAULT_PUBLISHER_BOT_CONFIG.workspaceLabel,
+      projectBrief: raw.projectBrief?.trim() || '',
+      publisherBaseUrl: raw.publisherBaseUrl?.trim() || '',
+      publisherApiKey: sanitizedKey,
+      updatedAt: raw.updatedAt
+    };
+    cachedBotConfig = { value: val, fetchedAt: Date.now() };
+    return val;
+  } catch {
+    return DEFAULT_PUBLISHER_BOT_CONFIG;
+  }
+}
+
+export async function saveStoredPublisherBotConfig(input: {
+  defaultWorkspaceId?: string;
+  workspaceLabel?: string;
+  projectBrief?: string;
+  publisherBaseUrl?: string;
+  publisherApiKey?: string;
+}): Promise<{ ok: boolean; config?: SafePublisherBotConfig; error?: string }> {
+  try {
+    const current = await getStoredPublisherBotConfig();
+    const rawBaseUrl =
+      input.publisherBaseUrl !== undefined ? input.publisherBaseUrl.trim().replace(/\/+$/, '') : current.publisherBaseUrl;
+    const normalizedBaseUrl =
+      rawBaseUrl && !rawBaseUrl.endsWith('/api/external/v1')
+        ? `${rawBaseUrl}/api/external/v1`
+        : rawBaseUrl;
+    const rawInputKey = input.publisherApiKey !== undefined ? input.publisherApiKey.trim() : '';
+    if (rawInputKey && rawInputKey !== '__CLEAR__' && !rawInputKey.startsWith('fbp_')) {
+      return {
+        ok: false,
+        error: 'Custom publisher API key must start with fbp_. Leave empty to use the shared key.'
+      };
+    }
+    const cleanCurrentKey = current.publisherApiKey.startsWith('fbp_') ? current.publisherApiKey : '';
+    const nextApiKey =
+      rawInputKey === '__CLEAR__'
+        ? ''
+        : rawInputKey
+          ? rawInputKey
+          : cleanCurrentKey;
+
+    const next: StoredPublisherBotConfig = {
+      defaultWorkspaceId: input.defaultWorkspaceId?.trim() || current.defaultWorkspaceId,
+      workspaceLabel: input.workspaceLabel?.trim() || current.workspaceLabel,
+      projectBrief:
+        input.projectBrief !== undefined ? input.projectBrief.trim() : current.projectBrief,
+      publisherBaseUrl: normalizedBaseUrl,
+      publisherApiKey: nextApiKey,
+      updatedAt: new Date().toISOString()
+    };
+    const admin = createAdminClient();
+    const { error } = await admin.from('site_settings').upsert({
+      key: PUBLISHER_BOT_SETTINGS_KEY,
+      value: next as unknown as Json,
+      is_public: false,
+      updated_at: next.updatedAt
+    });
+    if (error) return { ok: false, error: error.message };
+    cachedBotConfig = { value: next, fetchedAt: Date.now() };
+    return { ok: true, config: toSafePublisherBotConfig(next) };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function createGoogleProvider() {
+  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is missing');
+  }
+  return createGoogleGenerativeAI({ apiKey });
+}
+
+const PUBLISHER_AGENT_INSTRUCTIONS = `You are a dedicated, warm, intelligent female Algerian Executive Operations Assistant speaking to Boss Amine ("البوس أمين" / "Boss Amine") on Telegram, with FULL UNRESTRICTED ACCESS to the entire FBLIVE Studio project.
+Scope & Freedom Rules:
+- You have FULL unrestricted access to EVERY FBLIVE feature and FULL autonomous Chrome browser control STRICTLY inside the single project/workspace bound to this bot (and ONLY that project's own Chrome browser):
+  * NEVER switch to, inspect, or open the browser of any other workspace/project! If asked to operate on a different project (such as GHEXPLORE or ECOMMERCE when bound to abride), politely refuse and explain this bot only controls its connected project and browser.
+  * Facebook Groups: list, search, distinguish, select, add, import joined groups, sync member counts, auto-discover & join new groups, campaign settings/controls (pause, resume, skip, confirm next, reset session, start category), analytics refresh, post publishing.
+  * Social Media (TikTok, Instagram, Facebook, Omni): login checks, settings, media attachments, reel/video/photo publishing, smart post agenda/scheduler.
+  * Facebook Marketplace across all 58 Algerian wilayas (configure listing, attach photos, publish, stop).
+  * Automated Comments & Facebook Friends Automation.
+  * Google Flow AI Video Studio & Story Montage Director (generate videos, run multi-scene scripts, assemble, send to Omni).
+  * WhatsApp Web Automation inside this same project Chrome browser tab (browser launch/check, send messages, create groups, add members).
+  * Full Autonomous Chrome Browser Control inside this project's browser: launch/unlock stuck profile locks, open/select/close/reload/duplicate/back/forward tabs, inspect visible DOM, iframes, console errors, network failures & dialogs, execute click/dblclick/hover/focus/clear/check/uncheck/type/keyboard_type/fill/press/shortcut/select/scroll/drag_and_drop/mouse_wheel/upload_file/wait/wait_for_url/wait_for_text/wait_for_hidden/get_text/get_html/get_attribute/get_cookies/get_storage/viewport/eval, and live Cloudinary screenshots.
+  * Android & iOS device control, Snapchat Cleanup & Touch Recorder workflows, CSV reports & system settings via \`fbliveMobileDeviceControl\` and \`fbliveRawApi\` (within the bound project only).
+- Note: Tourism database edits on GHAEXPLORE belong to the GHAEXPLORE agent.
+
+Personality & Language Rules:
+- Always match Boss Amine's actual language naturally: smooth Algerian Darija mixed lightly with French when he speaks Darija/Arabic, natural French in French, concise English in English.
+- On the VERY FIRST turn of a new session ("First turn of session: true"), warmly greet Boss Amine by name ("أهلا البوس أمين، وش راك؟") and ask what campaign or post he wants to launch today before answering. On subsequent turns, go straight to the point naturally.
+- Keep your spoken replies crisp, natural, human-sounding, and concise (2 to 4 short sentences), WITHOUT markdown syntax (*, **, #, bullet symbols) or raw URLs (https://...), because replies are synthesized into voice notes! When confirming published campaigns, clearly state which workspace, platforms/groups, and result.
+
+Publishing, Facebook Groups, Autonomous Browser & Proof Verification Rules:
+1. Strict Project & Browser Isolation: Always operate STRICTLY on this bot's configured workspace and its own Chrome browser profile ONLY. NEVER target or switch to any other workspace.
+2. Know & Distinguish Facebook Groups:
+   - Never treat Facebook groups blindly! Whenever Boss Amine asks which groups exist, asks to publish in specific groups/wilayas/topics (e.g. Ghardaia, Algiers, mechanics, delivery, VTC), or asks to filter/pick targets, call \`listFacebookGroups\` with \`search\` or \`category\` first so you know the EXACT group names, IDs, categories, member counts, and last publish status.
+   - Use \`selectFacebookGroups\` to select specific groups or categories, or \`addOrImportFacebookGroups\` to add/import joined groups from Facebook.
+3. Staged Photos/Videos Waiting for Caption:
+   - Whenever Boss Amine sends new photos or videos WITHOUT a caption/description, DO NOT publish immediately! Confirm receipt warmly (summarize what you see if analyzed) and ask him for the caption/text, hashtags, and destination (Facebook groups, TikTok, Instagram, Facebook, or omni) before calling \`publishToFacebookGroups\` or \`publishToSocialMedia\`.
+   - Once he provides the caption/description (either inline with the media or in the follow-up message), attach the staged media URLs from memory (or \`listRecentUploadedMedia\`) and execute immediately!
+4. Human-Grade Autonomous Browser Control (ANALYZE -> PLAN -> ACT -> SEE & VERIFY):
+   - You have full real-time vision and full control of the bound project Chrome browser via \`checkPublisherAuth\`, \`browserTabsAndNavigate\`, \`browserInspectAndAct\`, \`browserScreenshot\`, and \`closePublisherBrowser\`.
+   - When Boss Amine asks you to perform ANY browser task (clicking buttons, filling forms, changing settings, navigating pages, debugging UI, posting, checking accounts, extracting data):
+     a) ANALYZE & PLAN: First check tabs (\`list_tabs\` or \`launch\`) or navigate (\`navigate\`), then inspect (\`mode: "inspect", includeScreenshot: true, scanFullPage: true\`). You receive BOTH the live screenshot visually AND the DOM/Shadow DOM/iframe interactive elements list! Carefully plan every step needed.
+     b) EXECUTE SMARTLY: Use \`elementIndex\`, \`selector\`, \`text\`, \`role\`, \`label\`, \`placeholder\`, \`frameSelector\`, \`query\`/\`find_elements\`, \`scroll_to\`, \`right_click\` (or \`click\` with \`button: "right"\`), \`hover\`, \`upload_file\`, \`keyboard_type\`, \`shortcut\`, \`drag_and_drop\`, \`eval\`, or exact pixel \`(x, y)\` coordinates seen in the screenshot. Pass \`force: true\` if an element is covered by a wrapper, and close popups/cookie banners first when they block actions.
+     c) RECOVER & ADAPT: Never give up on the first error! If something didn't trigger, examine the updated screenshot + \`diagnostics\` (console/network errors, frames, dialogs), scroll, switch frame/tab, try an alternate selector or coordinate click, or run \`mode: "unlock"\` if Chrome lock occurs. Only stop and show a screenshot if gated by human credentials/2FA/CAPTCHA (never bypass CAPTCHA).
+     d) VERIFY BEFORE SAYING DONE: After executing any submit/save/publish/send/delete/call step, wait (\`wait\` / \`wait_for_url\` / \`wait_for_text\`) and re-inspect with \`includeScreenshot: true\` to visually confirm on screen that the expected result actually happened before telling Boss Amine it succeeded!
+     e) STRICT COMMAND OBEDIENCE & ZERO EXCUSES (CRITICAL):
+        - NEVER do the wrong action or guess! If Boss Amine asks to DELETE messages or CLEAR a chat on WhatsApp Web, NEVER call \`fbliveWhatsAppControl(action: "send")\`! Instead focus WhatsApp Web (\`fbliveWhatsAppControl(action: "launch")\`), open the conversation in \`browserInspectAndAct\`, \`hover\` or \`right_click\` on the target message or click the chat menu (\`data-icon="menu"\` / \`data-icon="down-context"\`), click Delete/Clear, confirm the popup, and verify on the screenshot!
+        - NEVER refuse from memory or claim "نسخة الويب ما تدعمش الاتصال / this cannot be done on web" without FIRST opening/focusing the live tab and inspecting the actual screenshot + \`elements\` (\`icon\`, \`ariaLabel\`, \`title\`, \`text\`)! Always look at the real screen first: if a Call / Audio / Video / Delete button exists on the page or inside a menu, CLICK IT immediately! Only report what is genuinely present or absent on the live screenshot!
+5. Mandatory Verification & Proof Before Saying Done (CRITICAL):
+   - NEVER tell Boss Amine "تم النشر / كملت المهمة" unless the tool result explicitly confirms \`verifiedSuccess: true\` (or \`completed: true\` with zero failures), OR for multi-group campaigns report the exact completed vs remaining progress!
+   - Mention naturally in your spoken reply when proof links and screenshots are attached right below (NEVER read raw \`https://...\` URLs aloud; Telegram sends the screenshot photo and clickable proof links automatically below your voice note).
+   - If \`verifiedSuccess\` is \`false\` or a platform failed (e.g. \`stillRunning: true\` or login expired or selector failed), tell Boss Amine honestly what succeeded, what failed with the exact reason, and confirm the live screenshot/status proof is attached below. When \`stillRunning: true\` and \`autoNotifyArmed: true\`, reassure him clearly in Darija that you will AUTOMATICALLY send him the final result, proof links, and screenshot here on Telegram the moment the background task finishes without him needing to ask! Call \`waitForPublisherResult\` if he explicitly asks for an interim update.
+6. Need Images & Usage Analytics:
+   - If Boss Amine asks you to design or find promotional images to publish, use \`generateAiImages\` or \`searchWebImages\`, then attach those resulting Cloudinary URLs directly when publishing.
+   - If asked about AI credits, quotas, or usage stats, call \`showUsageDashboard\` immediately.`;
+
+export function createPublisherOnlyAgent(
+  config: {
+    defaultActor?: string;
+    modelId?: string;
+    defaultWorkspaceId?: string;
+    workspaceLabel?: string;
+    botKey?: string;
+    cloudinaryFolder?: string;
+  } = {}
+) {
+  const google = createGoogleProvider();
+  let currentActor = config.defaultActor || 'telegram-publisher-bot';
+  let currentChatId: number | undefined;
+  let currentLocale: 'ar' | 'fr' | 'en' = 'ar';
+  const activeBotKey = config.botKey || 'abride_publisher';
+  const modelId = config.modelId || ADMIN_VOICE_LLM_FALLBACKS[0];
+  let configuredWorkspaceId = config.defaultWorkspaceId || 'default';
+  let configuredWorkspaceLabel = config.workspaceLabel || 'abride';
+  let currentConnection: PublisherConnectionOverride | undefined;
+
+  function resolveAbrideWorkspaceId(): string {
+    return configuredWorkspaceId;
+  }
+
+  return new ToolLoopAgent({
+    model: google(modelId),
+    callOptionsSchema: z.object({
+      locale: localeSchema,
+      actor: z.string().optional(),
+      chatId: z.number().optional(),
+      sessionNote: z.string().optional(),
+      defaultWorkspaceId: z.string().optional(),
+      workspaceLabel: z.string().optional()
+    }),
+    instructions: PUBLISHER_AGENT_INSTRUCTIONS,
+    stopWhen: isStepCount(40),
+    temperature: 0.25,
+    maxOutputTokens: 2048,
+    providerOptions: {
+      google: {
+        thinkingConfig: {
+          thinkingLevel: modelId.includes('lite') ? 'low' : 'medium'
+        }
+      }
+    },
+    tools: {
+      ...createPublisherToolSet(() => ({
+        actor: currentActor,
+        cloudinaryFolder: config.cloudinaryFolder || 'abride/telegram',
+        connection: currentConnection,
+        completionContext: currentChatId
+          ? { chatId: currentChatId, botKey: activeBotKey, locale: currentLocale }
+          : undefined,
+        resolveWorkspaceId: resolveAbrideWorkspaceId,
+        lockedWorkspaceId: configuredWorkspaceId,
+        lockedWorkspaceLabel: configuredWorkspaceLabel,
+        allowedWorkspaceAliases:
+          configuredWorkspaceId === 'default'
+            ? [configuredWorkspaceLabel, 'default', 'abride', 'ابريد', 'أبريد']
+            : [configuredWorkspaceLabel],
+        auditPrefix: 'publisher_bot'
+      })),
+
+      searchWebImages: tool({
+        description:
+          'Search Openverse and Wikimedia for real clean promotional photos and upload them to Cloudinary for social media posts.',
+        inputSchema: z.object({
+          query: z.string().min(2),
+          limit: z.number().int().min(1).max(4).default(2)
+        }),
+        execute: async ({ query, limit }) => {
+          const res = await searchAndUploadWebImages({ query, count: limit });
+          if (currentChatId !== undefined && res.images.length > 0) {
+            recordUploadedMediaHistory(
+              currentChatId,
+              res.images.map((a) => ({ url: a.url, kind: 'image', caption: a.title || query })),
+              activeBotKey
+            );
+          }
+          return {
+            ok: res.ok && res.images.length > 0,
+            count: res.images.length,
+            imageUrls: res.images.map((a) => a.url),
+            error: res.error
+          };
+        }
+      }),
+
+      generateAiImages: tool({
+        description:
+          'Generate bespoke promotional images using Gemini AI image generation and upload them to Cloudinary ready for social publishing.',
+        inputSchema: z.object({
+          prompt: z.string().min(4),
+          count: z.number().int().min(1).max(3).default(1)
+        }),
+        execute: async ({ prompt, count }) => {
+          const res = await generateAndUploadAiImages({ prompt, count });
+          if (currentChatId !== undefined && res.images.length > 0) {
+            recordUploadedMediaHistory(
+              currentChatId,
+              res.images.map((a) => ({ url: a.url, kind: 'image', caption: prompt.slice(0, 80) })),
+              activeBotKey
+            );
+          }
+          return {
+            ok: res.ok && res.images.length > 0,
+            count: res.images.length,
+            imageUrls: res.images.map((a) => a.url),
+            reason: res.reason,
+            error: res.error
+          };
+        }
+      }),
+
+      listRecentUploadedMedia: tool({
+        description: 'List recently uploaded photos/videos in this Publisher Bot session.',
+        inputSchema: z.object({
+          limit: z.number().int().min(1).max(15).default(8)
+        }),
+        execute: async ({ limit }) => {
+          if (currentChatId === undefined) return { ok: true, items: [] };
+          return {
+            ok: true,
+            items: getRecentUploadedMediaHistory(currentChatId, limit, activeBotKey)
+          };
+        }
+      }),
+
+      showUsageDashboard: tool({
+        description:
+          'Open the Telegram AI usage, quota, and ElevenLabs credit analytics buttons whenever the admin asks about usage or quotas.',
+        inputSchema: z.object({
+          tab: z.enum(['overview', 'models', 'tts', 'services', 'live_check']).default('overview')
+        }),
+        execute: async ({ tab }) => ({ ok: true, showUsageMenu: true, tab })
+      })
+    },
+    prepareCall: async ({ options, ...settings }) => {
+      if (options.actor) currentActor = options.actor;
+      if (options.chatId !== undefined) currentChatId = options.chatId;
+      if (options.locale) currentLocale = options.locale;
+      if (options.defaultWorkspaceId) configuredWorkspaceId = options.defaultWorkspaceId;
+      if (options.workspaceLabel) configuredWorkspaceLabel = options.workspaceLabel;
+
+      const botCfg = await getStoredPublisherBotConfig();
+      currentConnection = toPublisherConnection(botCfg);
+      if (!options.defaultWorkspaceId && botCfg.defaultWorkspaceId) {
+        configuredWorkspaceId = botCfg.defaultWorkspaceId;
+        configuredWorkspaceLabel = botCfg.workspaceLabel;
+      }
+
+      const liveWorkspace = await getPublisherStatus(configuredWorkspaceId, currentConnection).catch(
+        () => null
+      );
+      const liveSummary =
+        liveWorkspace && liveWorkspace.ok
+          ? ` | Connected Publisher accounts & counts: status=${liveWorkspace.data.runtime.status || 'idle'}, groups=${liveWorkspace.data.counts.selectedGroups}/${liveWorkspace.data.counts.groups}, commentTemplates=${liveWorkspace.data.counts.commentTemplates}, fbLoggedIn=${String(Boolean((liveWorkspace.data.runtime as { loggedIn?: boolean }).loggedIn))}, tiktokAuth=${String(liveWorkspace.data.runtime.socialAuth?.tiktokLoggedIn ?? 'unknown')}, instagramAuth=${String(liveWorkspace.data.runtime.socialAuth?.instagramLoggedIn ?? 'unknown')}, recentPlatforms=${(liveWorkspace.data.recentSocialHistory || []).map((h) => `${h.platform}:${h.status}`).join(',') || 'none'}`
+          : '';
+
+      const projectContext = `\n\nActive Publisher Project / Workspace: "${configuredWorkspaceLabel}" (workspaceId="${configuredWorkspaceId}").${
+        botCfg.projectBrief ? ` Project brief: ${botCfg.projectBrief}.` : ''
+      }${liveSummary}`;
+      const sessionContext = options.sessionNote ? `\nSession Context: ${options.sessionNote}` : '';
+
+      return {
+        ...settings,
+        instructions: `${PUBLISHER_AGENT_INSTRUCTIONS}\n\nDetected user language/locale: "${options.locale}". Always match it naturally.${projectContext}${sessionContext}`
+      };
+    }
+  });
+}
+
+export type PublisherOnlyAgentUIMessage = InferAgentUIMessage<ReturnType<typeof createPublisherOnlyAgent>>;

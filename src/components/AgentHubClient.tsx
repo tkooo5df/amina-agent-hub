@@ -1,0 +1,1866 @@
+'use client';
+
+import React, { useMemo, useRef, useState } from 'react';
+import Image from 'next/image';
+import { useRouter } from 'next/navigation';
+import {
+  Activity,
+  Bot,
+  CheckCircle2,
+  Cpu,
+  ExternalLink,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  Link2,
+  LogOut,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Play,
+  Radio,
+  RefreshCw,
+  Send,
+  Share2,
+  Sparkles,
+  Volume2,
+  XCircle
+} from 'lucide-react';
+import { HUB_MESSAGES, type HubLocale } from '@/lib/hub/i18n';
+import type { getHubOverviewSnapshot, LiveProbeResult } from '@/lib/hub/dashboard-data';
+
+type HubData = Awaited<ReturnType<typeof getHubOverviewSnapshot>>;
+type TabKey = 'overview' | 'models' | 'sites' | 'copilot';
+
+interface CopilotTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  audioUrl?: string;
+}
+
+function formatNum(val: number): string {
+  return Math.round(val).toLocaleString('en-US');
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function StatusPill({
+  ok,
+  warn,
+  label
+}: {
+  ok?: boolean;
+  warn?: boolean;
+  label: string;
+}) {
+  const cls = ok
+    ? 'bg-[var(--brand-teal-soft)] text-[var(--success)] border-[var(--success)]/30'
+    : warn
+      ? 'bg-[var(--canvas-2)] text-[var(--warning)] border-[var(--warning)]/40'
+      : 'bg-[var(--canvas-2)] text-[var(--danger)] border-[var(--danger)]/35';
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${cls}`}
+    >
+      {ok ? (
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+      ) : (
+        <XCircle className="w-3.5 h-3.5 shrink-0" />
+      )}
+      <span>{label}</span>
+    </span>
+  );
+}
+
+function WorkspaceAccountsBox({
+  title,
+  live,
+  labels
+}: {
+  title: string;
+  live: HubData['publisher']['live'];
+  labels: {
+    online: string;
+    offline: string;
+    groupsCountLabel: string;
+    templatesCountLabel: string;
+    socialPlatformsLabel: string;
+  };
+}) {
+  return (
+    <div className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3.5 space-y-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-[var(--brand-navy)]">{title}</span>
+        <StatusPill
+          ok={live.reachable}
+          warn={!live.reachable}
+          label={live.reachable ? labels.online : labels.offline}
+        />
+      </div>
+      {live.reachable ? (
+        <>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-lg bg-[var(--canvas)] border border-[var(--line)] p-2.5">
+              <p className="text-[11px] text-[var(--ink-2)]">{labels.groupsCountLabel}</p>
+              <p className="text-sm font-semibold text-[var(--brand-navy)]" dir="ltr">
+                {live.selectedGroups}/{live.groupsCount}
+              </p>
+            </div>
+            <div className="rounded-lg bg-[var(--canvas)] border border-[var(--line)] p-2.5">
+              <p className="text-[11px] text-[var(--ink-2)]">{labels.templatesCountLabel}</p>
+              <p className="text-sm font-semibold text-[var(--brand-navy)]" dir="ltr">
+                {live.commentTemplates}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5" dir="ltr">
+            <span className="text-[11px] text-[var(--ink-2)] me-1">{labels.socialPlatformsLabel}:</span>
+            {(['facebook', 'instagram', 'tiktok'] as const).map((plat) => {
+              const hasRecent = live.recentSocialHistory.some(
+                (h) => h.platform === plat && h.status === 'published'
+              );
+              const authFlag =
+                plat === 'facebook'
+                  ? live.facebookLoggedIn
+                  : plat === 'instagram'
+                    ? live.socialAuth.instagramLoggedIn
+                    : live.socialAuth.tiktokLoggedIn;
+              const ready = Boolean(authFlag || hasRecent || (plat === 'facebook' && live.groupsCount > 0));
+              return (
+                <span
+                  key={plat}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                    ready
+                      ? 'bg-[var(--brand-teal-soft)] text-[var(--success)] border-[var(--success)]/30'
+                      : 'bg-[var(--canvas)] text-[var(--ink-2)] border-[var(--line)]'
+                  }`}
+                >
+                  {plat}
+                </span>
+              );
+            })}
+          </div>
+        </>
+      ) : (
+        <p className="text-xs text-[var(--warning)]" dir="ltr">
+          {live.error || labels.offline}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function AgentHubClient({ initialData }: { initialData: HubData }) {
+  const router = useRouter();
+  const [locale, setLocale] = useState<HubLocale>('ar');
+  const [tab, setTab] = useState<TabKey>('overview');
+  const [data, setData] = useState<HubData>(initialData);
+  const [scope, setScope] = useState<'today' | 'allTime'>('today');
+  const [chainFilter, setChainFilter] = useState<'llm' | 'tts' | 'stt' | 'image'>('llm');
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [probes, setProbes] = useState<LiveProbeResult[] | null>(null);
+  const [probing, setProbing] = useState(false);
+
+  const [pubUrl, setPubUrl] = useState(initialData.publisher.baseUrl);
+  const [pubWorkspace, setPubWorkspace] = useState(initialData.publisher.workspaceId);
+  const [savingPub, setSavingPub] = useState(false);
+  const [pubFeedback, setPubFeedback] = useState<string>('');
+
+  const [syncingHook, setSyncingHook] = useState(false);
+  const [hookFeedback, setHookFeedback] = useState<string>('');
+
+  const [pubBotWs, setPubBotWs] = useState(initialData.publisherBot.config.defaultWorkspaceId);
+  const [pubBotLabel, setPubBotLabel] = useState(initialData.publisherBot.config.workspaceLabel);
+  const [pubBotBrief, setPubBotBrief] = useState(initialData.publisherBot.config.projectBrief);
+  const [pubBotUrl, setPubBotUrl] = useState(initialData.publisherBot.config.publisherBaseUrl);
+  const [pubBotKey, setPubBotKey] = useState('');
+  const [pubBotKeyUnlocked, setPubBotKeyUnlocked] = useState(false);
+  const [savingPubBot, setSavingPubBot] = useState(false);
+  const [pubBotFeedback, setPubBotFeedback] = useState<string>('');
+
+  // Voice Copilot state
+  const [turns, setTurns] = useState<CopilotTurn[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [busyStage, setBusyStage] = useState<'idle' | 'transcribing' | 'thinking'>('idle');
+  const [recording, setRecording] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  const t = HUB_MESSAGES[locale];
+  const dir = locale === 'ar' ? 'rtl' : 'ltr';
+
+  const activeBuckets = useMemo(() => {
+    const map = scope === 'today' ? data.usage.today : data.usage.allTime;
+    return Object.values(map).sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
+  }, [data.usage, scope]);
+
+  const totals = useMemo(() => {
+    let ok = 0;
+    let r429 = 0;
+    let err = 0;
+    for (const b of activeBuckets) {
+      ok += b.callsOk;
+      r429 += b.calls429;
+      err += b.callsError;
+    }
+    const all = ok + r429 + err;
+    const rate = all > 0 ? Math.round((ok / all) * 100) : 100;
+    return { ok, r429, err, all, rate };
+  }, [activeBuckets]);
+
+  const serviceSummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      { service: string; ok: number; r429: number; err: number; tokens: number; chars: number; bytes: number }
+    >();
+    for (const b of activeBuckets) {
+      const cur = map.get(b.service) || {
+        service: b.service,
+        ok: 0,
+        r429: 0,
+        err: 0,
+        tokens: 0,
+        chars: 0,
+        bytes: 0
+      };
+      cur.ok += b.callsOk;
+      cur.r429 += b.calls429;
+      cur.err += b.callsError;
+      cur.tokens += b.inputTokens + b.outputTokens;
+      cur.chars += b.characters;
+      cur.bytes += b.bytes;
+      map.set(b.service, cur);
+    }
+    return Array.from(map.values());
+  }, [activeBuckets]);
+
+  const maxServiceCalls = useMemo(() => {
+    return Math.max(
+      1,
+      ...serviceSummaries.map((s) => s.ok + s.r429 + s.err)
+    );
+  }, [serviceSummaries]);
+
+  const maxModelCalls = useMemo(() => {
+    return Math.max(
+      1,
+      ...activeBuckets.map((b) => b.callsOk + b.calls429 + b.callsError)
+    );
+  }, [activeBuckets]);
+
+  const rankedBuckets = useMemo(() => {
+    return [...activeBuckets].sort((a, b) => {
+      const aScore = a.callsOk + a.calls429 + a.callsError;
+      const bScore = b.callsOk + b.calls429 + b.callsError;
+      return bScore - aScore;
+    });
+  }, [activeBuckets]);
+
+  const chainHierarchy = useMemo(() => {
+    const models = data.modelChains[chainFilter];
+    const allowedServices =
+      chainFilter === 'llm'
+        ? new Set(['llm', 'translation'])
+        : chainFilter === 'tts'
+          ? new Set(['tts'])
+          : chainFilter === 'stt'
+            ? new Set(['stt'])
+            : new Set(['vision', 'image']);
+
+    const rows = models.map((modelId, idx) => {
+      const matching = activeBuckets.filter(
+        (b) => b.model === modelId && allowedServices.has(b.service)
+      );
+      let ok = 0;
+      let r429 = 0;
+      let err = 0;
+      let tokens = 0;
+      let chars = 0;
+      let totalLatencyMs = 0;
+      let lastStatus: 'ok' | 'rate_limited' | 'error' | 'standby' = 'standby';
+      let lastUsedAt = '';
+
+      for (const m of matching) {
+        ok += m.callsOk;
+        r429 += m.calls429;
+        err += m.callsError;
+        tokens += m.inputTokens + m.outputTokens;
+        chars += m.characters;
+        totalLatencyMs += m.totalLatencyMs;
+        if (!lastUsedAt || m.lastUsedAt > lastUsedAt) {
+          lastUsedAt = m.lastUsedAt;
+          lastStatus = m.lastStatus;
+        }
+      }
+
+      const calls = ok + r429 + err;
+      const healthPct = calls > 0 ? Math.round((ok / calls) * 100) : 100;
+      const avgMs = calls > 0 ? Math.round(totalLatencyMs / calls) : 0;
+      const probe = probes?.find((p) => p.id === modelId);
+      const isEleven = modelId.startsWith('eleven_');
+
+      return {
+        modelId,
+        rank: idx + 1,
+        provider: isEleven ? 'ElevenLabs' : 'Gemini',
+        tierLabel:
+          idx === 0
+            ? t.tierPrimary
+            : idx === 1
+              ? t.tierSecondary
+              : `${t.tierFallback} #${idx}`,
+        isPrimary: idx === 0,
+        ok,
+        r429,
+        err,
+        calls,
+        tokens,
+        chars,
+        avgMs,
+        healthPct,
+        lastStatus,
+        probe,
+        isEleven
+      };
+    });
+
+    const totalChainCalls = Math.max(
+      1,
+      rows.reduce((sum, r) => sum + r.calls, 0)
+    );
+    return rows.map((r) => ({
+      ...r,
+      sharePct: r.calls > 0 ? Math.round((r.calls / totalChainCalls) * 100) : 0
+    }));
+  }, [activeBuckets, chainFilter, data.modelChains, probes, t.tierFallback, t.tierPrimary, t.tierSecondary]);
+
+  async function handleRefresh() {
+    setRefreshing(true);
+    try {
+      const res = await fetch('/api/hub/overview', { cache: 'no-store' });
+      if (res.status === 401) {
+        router.refresh();
+        return;
+      }
+      const body = (await res.json()) as { ok?: boolean; data?: HubData };
+      if (body.ok && body.data) {
+        setData(body.data);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function handleLiveProbe() {
+    setProbing(true);
+    try {
+      const res = await fetch('/api/hub/live-check', { method: 'POST' });
+      const body = (await res.json()) as { ok?: boolean; probes?: LiveProbeResult[] };
+      if (body.ok && body.probes) {
+        setProbes(body.probes);
+      }
+    } finally {
+      setProbing(false);
+    }
+  }
+
+  async function handleSavePublisher(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingPub(true);
+    setPubFeedback('');
+    try {
+      const res = await fetch('/api/hub/publisher', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseUrl: pubUrl, workspaceId: pubWorkspace })
+      });
+      const body = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        live?: { ok?: boolean; error?: string; counts?: { selectedGroups?: number } };
+      };
+      if (!body.ok) {
+        setPubFeedback(body.error || 'Error saving publisher config');
+      } else if (body.live?.ok) {
+        setPubFeedback(
+          `${t.online} (${formatNum(body.live.counts?.selectedGroups || 0)})`
+        );
+      } else {
+        setPubFeedback(body.live?.error || t.offline);
+      }
+      await handleRefresh();
+    } finally {
+      setSavingPub(false);
+    }
+  }
+
+  async function handleSyncWebhook() {
+    setSyncingHook(true);
+    setHookFeedback('');
+    try {
+      const res = await fetch('/api/hub/webhook/sync', { method: 'POST' });
+      const body = (await res.json()) as { ok?: boolean; webhookUrl?: string; error?: string };
+      if (body.ok && body.webhookUrl) {
+        setHookFeedback(body.webhookUrl);
+        await handleRefresh();
+      } else {
+        setHookFeedback(body.error || 'Sync failed');
+      }
+    } finally {
+      setSyncingHook(false);
+    }
+  }
+
+  async function handleSavePublisherBot(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingPubBot(true);
+    setPubBotFeedback('');
+    try {
+      const selectedWs = data.publisherBot.workspaces.find((w) => w.id === pubBotWs);
+      const label = selectedWs?.name || pubBotLabel || pubBotWs;
+      const res = await fetch('/api/hub/publisher-bot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          defaultWorkspaceId: pubBotWs,
+          workspaceLabel: label,
+          projectBrief: pubBotBrief,
+          publisherBaseUrl: pubBotUrl,
+          ...(pubBotKey.trim() ? { publisherApiKey: pubBotKey.trim() } : {}),
+          syncWebhook: true
+        })
+      });
+      const body = (await res.json()) as { ok?: boolean; webhookUrl?: string; error?: string };
+      if (body.ok) {
+        setPubBotLabel(label);
+        setPubBotKey('');
+        setPubBotFeedback(body.webhookUrl || 'Saved');
+        await handleRefresh();
+      } else {
+        setPubBotFeedback(body.error || 'Error');
+      }
+    } finally {
+      setSavingPubBot(false);
+    }
+  }
+
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    router.refresh();
+  }
+
+  async function sendCopilotMessage(rawText: string) {
+    const clean = rawText.trim();
+    if (!clean || busyStage !== 'idle') return;
+    setChatInput('');
+    const userTurn: CopilotTurn = { id: `u-${Date.now()}`, role: 'user', text: clean };
+    const nextTurns = [...turns, userTurn];
+    setTurns(nextTurns);
+    setBusyStage('thinking');
+
+    try {
+      const uiMessages = nextTurns.map((turn) => ({
+        id: turn.id,
+        role: turn.role,
+        parts: [{ type: 'text' as const, text: turn.text }]
+      }));
+
+      const res = await fetch('/api/hub/voice/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: uiMessages, locale })
+      });
+      const body = (await res.json()) as { ok?: boolean; text?: string; error?: string };
+      const replyText = body.ok && body.text ? body.text : body.error || 'Error';
+
+      let audioUrl: string | undefined;
+      try {
+        const ttsRes = await fetch('/api/hub/voice/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: replyText, locale })
+        });
+        if (ttsRes.ok) {
+          const blob = await ttsRes.blob();
+          audioUrl = URL.createObjectURL(blob);
+          const audio = new Audio(audioUrl);
+          void audio.play().catch(() => {});
+        }
+      } catch {
+        // Text reply still displayed cleanly
+      }
+
+      setTurns((prev) => [
+        ...prev,
+        { id: `a-${Date.now()}`, role: 'assistant', text: replyText, audioUrl }
+      ]);
+      void handleRefresh();
+    } finally {
+      setBusyStage('idle');
+    }
+  }
+
+  async function toggleMic() {
+    if (recording) {
+      mediaRecorderRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 400) return;
+        setBusyStage('transcribing');
+        try {
+          const fd = new FormData();
+          fd.append('audio', blob, 'voice.webm');
+          fd.append('locale', locale);
+          const res = await fetch('/api/hub/voice/transcribe', { method: 'POST', body: fd });
+          const body = (await res.json()) as { ok?: boolean; text?: string };
+          if (body.ok && body.text?.trim()) {
+            setBusyStage('idle');
+            await sendCopilotMessage(body.text);
+          } else {
+            setBusyStage('idle');
+          }
+        } catch {
+          setBusyStage('idle');
+        }
+      };
+      recorder.start();
+      mediaRecorderRef.current = recorder;
+      setRecording(true);
+    } catch {
+      setRecording(false);
+    }
+  }
+
+  const elevenPct =
+    data.elevenlabs.limit > 0
+      ? Math.min(100, Math.round((data.elevenlabs.remaining / data.elevenlabs.limit) * 100))
+      : 0;
+
+  return (
+    <div dir={dir} className="min-h-screen flex flex-col bg-[var(--canvas-2)] text-[var(--ink)]">
+      {/* Top Sticky Header */}
+      <header className="sticky top-0 z-40 bg-[var(--canvas)] border-b border-[var(--line)]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-[var(--brand-navy)] text-white flex items-center justify-center shrink-0">
+              <Bot className="w-5 h-5" strokeWidth={1.75} />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-semibold text-[var(--brand-navy)] truncate">
+                {t.brandName}
+              </h1>
+              <p className="text-[11px] text-[var(--ink-2)] truncate">{t.brandSub}</p>
+            </div>
+          </div>
+
+          {/* Desktop Navigation Pills */}
+          <nav className="hidden lg:flex items-center gap-1 rounded-full bg-[var(--canvas-2)] border border-[var(--line)] p-1">
+            {(
+              [
+                ['overview', t.tabs.overview, Activity],
+                ['models', t.tabs.models, Cpu],
+                ['sites', t.tabs.sites, Globe],
+                ['copilot', t.tabs.copilot, MessageSquare]
+              ] as const
+            ).map(([key, label, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-semibold transition-colors ${
+                  tab === key
+                    ? 'bg-[var(--brand-navy)] text-white'
+                    : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </nav>
+
+          {/* Header Controls */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-xs font-medium text-[var(--ink)]"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{t.refresh}</span>
+            </button>
+
+            <div className="flex items-center rounded-lg border border-[var(--line)] bg-[var(--canvas)] p-0.5">
+              {(['ar', 'fr', 'en'] as const).map((loc) => (
+                <button
+                  key={loc}
+                  type="button"
+                  onClick={() => setLocale(loc)}
+                  className={`px-2 py-1 text-[11px] font-semibold rounded-md ${
+                    locale === loc
+                      ? 'bg-[var(--brand-teal-strong)] text-white'
+                      : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {loc.toUpperCase()}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              title={t.logout}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-xs font-medium text-[var(--danger)]"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{t.logout}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile / Tablet Navigation Bar */}
+        <div className="lg:hidden border-t border-[var(--line)] px-4 py-2 grid grid-cols-2 gap-1.5">
+          {(
+            [
+              ['overview', t.tabs.overview, Activity],
+              ['models', t.tabs.models, Cpu],
+              ['sites', t.tabs.sites, Globe],
+              ['copilot', t.tabs.copilot, MessageSquare]
+            ] as const
+          ).map(([key, label, Icon]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-semibold truncate ${
+                tab === key
+                  ? 'bg-[var(--brand-navy)] text-white'
+                  : 'bg-[var(--canvas-2)] text-[var(--ink-2)]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{label}</span>
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {tab === 'overview' && (
+          <>
+            {/* Top 4 KPI Cards */}
+            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-xs font-medium text-[var(--ink-2)]">{t.kpiCallsToday}</span>
+                  <Activity className="w-4 h-4 text-[var(--brand-teal)]" />
+                </div>
+                <p className="text-2xl font-semibold text-[var(--brand-navy)]" dir="ltr">
+                  {formatNum(totals.all)}
+                </p>
+                <p className="text-xs text-[var(--success)] mt-1">
+                  {t.kpiSuccessRate}: <bdi dir="ltr">{totals.rate}%</bdi> ({formatNum(totals.ok)} OK ·{' '}
+                  {formatNum(totals.r429)} 429)
+                </p>
+              </div>
+
+              <div className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-xs font-medium text-[var(--ink-2)]">{t.kpiElevenLabs}</span>
+                  <Volume2 className="w-4 h-4 text-[var(--brand-teal)]" />
+                </div>
+                {data.elevenlabs.ok ? (
+                  <>
+                    <p className="text-2xl font-semibold text-[var(--brand-navy)]" dir="ltr">
+                      {formatNum(data.elevenlabs.remaining)}
+                    </p>
+                    <div className="w-full h-1.5 bg-[var(--canvas-3)] rounded-full overflow-hidden mt-2">
+                      <div
+                        className="h-full bg-[var(--brand-teal-strong)] rounded-full"
+                        style={{ width: `${elevenPct}%` }}
+                      />
+                    </div>
+                    <p className="text-xs text-[var(--ink-2)] mt-1.5">
+                      {t.kpiRemaining}: <bdi dir="ltr">{elevenPct}%</bdi> ({data.elevenlabs.tier})
+                      {data.elevenlabs.resetIso ? ` · ${t.kpiResetDate}: ${data.elevenlabs.resetIso}` : ''}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-sm text-[var(--danger)]">
+                    {data.elevenlabs.error || t.offline}
+                  </p>
+                )}
+              </div>
+
+              <div className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-xs font-medium text-[var(--ink-2)]">{t.kpiTelegram}</span>
+                  <Radio className="w-4 h-4 text-[var(--brand-teal)]" />
+                </div>
+                <p className="text-lg font-semibold text-[var(--brand-navy)] truncate" dir="ltr">
+                  {data.telegram.username ? `@${data.telegram.username}` : '@digitmine_bot'}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <StatusPill
+                    ok={Boolean(data.telegram.webhookUrl)}
+                    label={data.telegram.webhookUrl ? 'Webhook ON' : t.offline}
+                  />
+                  <span className="text-xs text-[var(--ink-2)]">
+                    {t.pendingUpdates}: <bdi dir="ltr">{data.telegram.pendingUpdateCount}</bdi>
+                  </span>
+                </div>
+              </div>
+
+              <div className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="text-xs font-medium text-[var(--ink-2)]">{t.kpiTourismRevenue}</span>
+                  <Layers className="w-4 h-4 text-[var(--brand-gold)]" />
+                </div>
+                <p className="text-2xl font-semibold text-[var(--brand-navy)]" dir="ltr">
+                  {formatNum(data.tourism.bookings.monthRevenueDzd)} DA
+                </p>
+                <p className="text-xs text-[var(--ink-2)] mt-1">
+                  {t.kpiMargin}: <bdi dir="ltr">{formatNum(data.tourism.bookings.monthMarginDzd)} DA</bdi> ·{' '}
+                  {t.pendingBookings}: <bdi dir="ltr">{data.tourism.bookings.pending}</bdi>
+                </p>
+              </div>
+            </section>
+
+            {/* Live Provider Probe */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                    {t.liveProbeTitle}
+                  </h2>
+                  <p className="text-xs text-[var(--ink-2)]">
+                    Gemini LLMs · Gemini Image · ElevenLabs · Social Publisher
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLiveProbe}
+                  disabled={probing}
+                  className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--brand-teal-strong)] hover:bg-[var(--brand-navy)] text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                >
+                  <Sparkles className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
+                  <span>{probing ? t.checkingLive : t.runLiveCheck}</span>
+                </button>
+              </div>
+
+              {probes ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {probes.map((p) => (
+                    <div
+                      key={p.id}
+                      className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3.5 flex flex-col justify-between gap-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[var(--ink)] truncate">
+                          {p.label}
+                        </span>
+                        <span className="text-[11px] text-[var(--ink-3)]" dir="ltr">
+                          {p.latencyMs}ms
+                        </span>
+                      </div>
+                      <StatusPill ok={p.ok} warn={p.status.includes('429')} label={p.status} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3">
+                    <p className="text-xs text-[var(--ink-2)] mb-1">Gemini API</p>
+                    <StatusPill ok={data.geminiConfigured} label={data.geminiConfigured ? 'Ready' : t.offline} />
+                  </div>
+                  <div className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3">
+                    <p className="text-xs text-[var(--ink-2)] mb-1">ElevenLabs</p>
+                    <StatusPill ok={data.elevenlabs.ok} label={data.elevenlabs.ok ? t.online : t.offline} />
+                  </div>
+                  <div className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3">
+                    <p className="text-xs text-[var(--ink-2)] mb-1">Cloudinary</p>
+                    <StatusPill ok={data.cloudinaryConfigured} label={data.cloudinaryConfigured ? 'Ready' : t.offline} />
+                  </div>
+                  <div className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3">
+                    <p className="text-xs text-[var(--ink-2)] mb-1">Publisher</p>
+                    <StatusPill
+                      ok={data.publisher.live.reachable}
+                      warn={!data.publisher.live.reachable}
+                      label={data.publisher.live.reachable ? t.online : t.offline}
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Service Breakdown */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                  {t.serviceBreakdown}
+                </h2>
+                <div className="inline-flex rounded-xl bg-[var(--canvas-2)] border border-[var(--line)] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setScope('today')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                      scope === 'today' ? 'bg-[var(--brand-navy)] text-white' : 'text-[var(--ink-2)]'
+                    }`}
+                  >
+                    {t.scopeToday}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScope('allTime')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                      scope === 'allTime' ? 'bg-[var(--brand-navy)] text-white' : 'text-[var(--ink-2)]'
+                    }`}
+                  >
+                    {t.scopeAllTime}
+                  </button>
+                </div>
+              </div>
+
+              {serviceSummaries.length === 0 ? (
+                <p className="text-sm text-[var(--ink-2)] py-6 text-center">{t.noUsageYet}</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {serviceSummaries.map((s) => {
+                    const total = Math.max(1, s.ok + s.r429 + s.err);
+                    const okPct = Math.round((s.ok / total) * 100);
+                    const r429Pct = Math.round((s.r429 / total) * 100);
+                    const errPct = Math.max(0, 100 - okPct - r429Pct);
+                    const sharePct = Math.round(((s.ok + s.r429 + s.err) / maxServiceCalls) * 100);
+
+                    return (
+                      <div
+                        key={s.service}
+                        className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-4 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold uppercase tracking-wide text-[var(--brand-navy)]">
+                            {s.service}
+                          </span>
+                          <span className="text-xs font-semibold text-[var(--success)]" dir="ltr">
+                            {okPct}% OK
+                          </span>
+                        </div>
+
+                        {/* Stacked Health Bar (OK / 429 / Error) */}
+                        <div className="w-full h-2 rounded-full bg-[var(--canvas-3)] overflow-hidden flex">
+                          {okPct > 0 && (
+                            <div
+                              className="h-full bg-[var(--success)]"
+                              style={{ width: `${okPct}%` }}
+                            />
+                          )}
+                          {r429Pct > 0 && (
+                            <div
+                              className="h-full bg-[var(--warning)]"
+                              style={{ width: `${r429Pct}%` }}
+                            />
+                          )}
+                          {errPct > 0 && (
+                            <div
+                              className="h-full bg-[var(--danger)]"
+                              style={{ width: `${errPct}%` }}
+                            />
+                          )}
+                        </div>
+
+                        {/* Relative Traffic Share Bar */}
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
+                            <span dir="ltr">
+                              {formatNum(s.ok)} OK · {formatNum(s.r429)} 429 · {formatNum(s.err)} ERR
+                            </span>
+                            <span dir="ltr">{sharePct}%</span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-[var(--canvas-3)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[var(--brand-teal-strong)]"
+                              style={{ width: `${sharePct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        {(s.tokens > 0 || s.chars > 0 || s.bytes > 0) && (
+                          <p className="text-xs text-[var(--ink-2)]" dir="ltr">
+                            {s.tokens > 0 ? `${formatNum(s.tokens)} tokens` : ''}
+                            {s.tokens > 0 && (s.chars > 0 || s.bytes > 0) ? ' · ' : ''}
+                            {s.chars > 0 ? `${formatNum(s.chars)} chars` : ''}
+                            {s.chars > 0 && s.bytes > 0 ? ' · ' : ''}
+                            {s.bytes > 0 ? formatBytes(s.bytes) : ''}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Gemini Primary -> Secondary -> Fallback Quota Matrix */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+              <div className="flex flex-wrap items-start justify-between gap-3 mb-5">
+                <div>
+                  <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                    {t.geminiChainsTitle}
+                  </h2>
+                  <p className="text-xs text-[var(--ink-2)] mt-0.5">{t.geminiChainsSub}</p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 bg-[var(--canvas-2)] border border-[var(--line)] rounded-xl p-1">
+                  {(
+                    [
+                      ['llm', t.catLlm],
+                      ['tts', t.catTts],
+                      ['stt', t.catStt],
+                      ['image', t.catImage]
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setChainFilter(key)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                        chainFilter === key
+                          ? 'bg-[var(--brand-navy)] text-white'
+                          : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {chainHierarchy.map((item) => {
+                  const okBarPct = item.calls > 0 ? Math.round((item.ok / item.calls) * 100) : 100;
+                  const r429BarPct = item.calls > 0 ? Math.round((item.r429 / item.calls) * 100) : 0;
+                  const errBarPct = item.calls > 0 ? Math.max(0, 100 - okBarPct - r429BarPct) : 0;
+
+                  const pillOk = item.probe
+                    ? item.probe.ok
+                    : item.lastStatus === 'ok' || item.lastStatus === 'standby';
+                  const pillWarn = item.probe
+                    ? item.probe.status.includes('429') || item.probe.status.includes('503')
+                    : item.lastStatus === 'rate_limited';
+                  const pillLabel = item.probe
+                    ? item.probe.status
+                    : item.lastStatus === 'standby'
+                      ? t.standby
+                      : item.lastStatus;
+
+                  return (
+                    <div
+                      key={`${chainFilter}:${item.modelId}`}
+                      className={`rounded-xl border p-4 transition-colors ${
+                        item.isPrimary
+                          ? 'border-[var(--brand-teal)]/50 bg-[var(--brand-teal-soft)]/35'
+                          : 'border-[var(--line)] bg-[var(--canvas-2)]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold ${
+                              item.isPrimary
+                                ? 'bg-[var(--brand-navy)] text-white'
+                                : 'bg-[var(--canvas)] border border-[var(--line)] text-[var(--ink-2)]'
+                            }`}
+                          >
+                            <bdi dir="ltr">#{item.rank}</bdi> · {item.tierLabel}
+                          </span>
+                          <span className="font-mono text-xs sm:text-sm font-semibold text-[var(--brand-navy)] break-all" dir="ltr">
+                            {item.modelId}
+                          </span>
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--canvas)] border border-[var(--line)] text-[var(--ink-2)]">
+                            {item.provider}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {item.avgMs > 0 && (
+                            <span className="text-xs text-[var(--ink-2)] font-mono" dir="ltr">
+                              {item.avgMs} ms
+                            </span>
+                          )}
+                          <StatusPill ok={pillOk} warn={pillWarn} label={pillLabel} />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {/* Quota Health Bar */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-[var(--ink-2)]">{t.quotaHealth}</span>
+                            <span className="font-semibold text-[var(--ink)]" dir="ltr">
+                              {item.calls > 0
+                                ? `${item.healthPct}% (${formatNum(item.ok)} OK · ${formatNum(item.r429)} 429 · ${formatNum(item.err)} ERR)`
+                                : `100% (${t.standby})`}
+                            </span>
+                          </div>
+                          <div className="w-full h-2.5 rounded-full bg-[var(--canvas-3)] overflow-hidden flex">
+                            <div
+                              className="h-full bg-[var(--success)]"
+                              style={{ width: `${okBarPct}%` }}
+                            />
+                            {r429BarPct > 0 && (
+                              <div
+                                className="h-full bg-[var(--warning)]"
+                                style={{ width: `${r429BarPct}%` }}
+                              />
+                            )}
+                            {errBarPct > 0 && (
+                              <div
+                                className="h-full bg-[var(--danger)]"
+                                style={{ width: `${errBarPct}%` }}
+                              />
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Pipeline Consumption Share Bar */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-[var(--ink-2)]">{t.usageShare}</span>
+                            <span className="font-semibold text-[var(--brand-navy)]">
+                              {item.isEleven && data.elevenlabs.ok ? (
+                                <bdi dir="ltr">
+                                  {formatNum(data.elevenlabs.remaining)} / {formatNum(data.elevenlabs.limit)} chr ({elevenPct}%)
+                                </bdi>
+                              ) : item.calls > 0 ? (
+                                <>
+                                  <bdi dir="ltr">{item.sharePct}%</bdi> · <bdi dir="ltr">{formatNum(item.calls)}</bdi>{' '}
+                                  {t.callsLabel}
+                                  {item.tokens > 0 ? (
+                                    <>
+                                      {' '}· <bdi dir="ltr">{formatNum(item.tokens)} tok</bdi>
+                                    </>
+                                  ) : item.chars > 0 ? (
+                                    <>
+                                      {' '}· <bdi dir="ltr">{formatNum(item.chars)} chr</bdi>
+                                    </>
+                                  ) : null}
+                                </>
+                              ) : (
+                                <>
+                                  <bdi dir="ltr">0%</bdi> · <bdi dir="ltr">0</bdi> {t.callsLabel}
+                                </>
+                              )}
+                            </span>
+                          </div>
+                          <div className="w-full h-2.5 rounded-full bg-[var(--canvas-3)] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                item.isEleven
+                                  ? 'bg-[var(--brand-gold)]'
+                                  : item.isPrimary
+                                    ? 'bg-[var(--brand-teal-strong)]'
+                                    : 'bg-[var(--brand-navy)]'
+                              }`}
+                              style={{
+                                width: `${
+                                  item.isEleven && data.elevenlabs.ok
+                                    ? elevenPct
+                                    : Math.max(item.sharePct, item.calls > 0 ? 4 : 0)
+                                }%`
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </>
+        )}
+
+        {tab === 'models' && (
+          <>
+            {/* Active Agents Roster */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+              <h2 className="text-base font-semibold text-[var(--brand-navy)] mb-4">
+                {t.agentsRosterTitle}
+              </h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {(
+                  [
+                    {
+                      name: 'Amina Executive Voice Copilot',
+                      role: 'Full CRUD on stays, activities, dishes, routes, articles, bookings & partners',
+                      chain: data.modelChains.llm.join(' -> ')
+                    },
+                    {
+                      name: `Telegram Webhook (@${data.telegram.username || 'digitmine_bot'})`,
+                      role: 'Distributed photo album/burst batcher, Darija STT, full-length TTS & live previews',
+                      chain: data.modelChains.stt.join(' -> ')
+                    },
+                    {
+                      name: `Publisher-Only Bot (@${data.publisherBot.username || 'ABRIDEAGENT_BOT'})`,
+                      role: `Exclusive Social Publisher & Facebook Groups agent (${data.publisherBot.config.workspaceLabel}) — zero tourism tools`,
+                      chain: data.modelChains.llm.join(' -> ')
+                    },
+                    {
+                      name: 'Voice Synthesis Pipeline',
+                      role: 'Gemini Amina Aoede -> ElevenLabs Jessica (eleven_v3) -> Edge / Multi-chunk MP3',
+                      chain: data.modelChains.tts.join(' -> ')
+                    },
+                    {
+                      name: 'Web & AI Image Engine',
+                      role: 'Openverse + Wikimedia web image search & Gemini AI image generation -> Cloudinary',
+                      chain: data.modelChains.image.join(' -> ')
+                    }
+                  ] as const
+                ).map((agent) => (
+                  <div
+                    key={agent.name}
+                    className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-4 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-[var(--brand-navy)]">
+                        {agent.name}
+                      </span>
+                      <StatusPill ok label="Active" />
+                    </div>
+                    <p className="text-xs text-[var(--ink-2)]">{agent.role}</p>
+                    <p className="text-[11px] font-mono text-[var(--brand-teal-strong)] break-all" dir="ltr">
+                      {agent.chain}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            {/* Visual Consumption Bars by Model */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                  {t.modelBarTitle}
+                </h2>
+                <div className="inline-flex rounded-xl bg-[var(--canvas-2)] border border-[var(--line)] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setScope('today')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                      scope === 'today' ? 'bg-[var(--brand-navy)] text-white' : 'text-[var(--ink-2)]'
+                    }`}
+                  >
+                    {t.scopeToday}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScope('allTime')}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold ${
+                      scope === 'allTime' ? 'bg-[var(--brand-navy)] text-white' : 'text-[var(--ink-2)]'
+                    }`}
+                  >
+                    {t.scopeAllTime}
+                  </button>
+                </div>
+              </div>
+
+              {rankedBuckets.length === 0 ? (
+                <p className="text-sm text-[var(--ink-2)] py-6 text-center">{t.noUsageYet}</p>
+              ) : (
+                <div className="space-y-3">
+                  {rankedBuckets.map((b) => {
+                    const calls = b.callsOk + b.calls429 + b.callsError;
+                    const barPct = Math.max(4, Math.round((calls / maxModelCalls) * 100));
+                    const okPct = calls > 0 ? Math.round((b.callsOk / calls) * 100) : 100;
+                    const volLabel =
+                      b.inputTokens + b.outputTokens > 0
+                        ? `${formatNum(b.inputTokens + b.outputTokens)} tok`
+                        : b.characters > 0
+                          ? `${formatNum(b.characters)} chr`
+                          : formatBytes(b.bytes);
+
+                    return (
+                      <div
+                        key={`bar:${b.service}:${b.provider}:${b.model}`}
+                        className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3.5 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="px-2 py-0.5 rounded bg-[var(--canvas)] border border-[var(--line)] font-semibold uppercase text-[10px] text-[var(--brand-navy)]">
+                              <bdi dir="ltr">{b.service}</bdi>
+                            </span>
+                            <span className="font-mono font-semibold text-[var(--ink)] truncate" dir="ltr">
+                              {b.provider}/{b.model}
+                            </span>
+                          </div>
+                          <span className="text-[var(--ink-2)] font-medium">
+                            <bdi dir="ltr">{formatNum(calls)}</bdi> {t.callsLabel} · <bdi dir="ltr">{volLabel}</bdi> ·{' '}
+                            <bdi dir="ltr">{okPct}% OK</bdi>
+                          </span>
+                        </div>
+                        <div className="w-full h-2.5 rounded-full bg-[var(--canvas-3)] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              b.lastStatus === 'rate_limited'
+                                ? 'bg-[var(--warning)]'
+                                : b.lastStatus === 'error'
+                                  ? 'bg-[var(--danger)]'
+                                  : 'bg-[var(--brand-teal-strong)]'
+                            }`}
+                            style={{ width: `${barPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Detailed Models Table */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                  {t.modelsTelemetryTitle}
+                </h2>
+              </div>
+
+              {activeBuckets.length === 0 ? (
+                <p className="text-sm text-[var(--ink-2)] py-8 text-center">{t.noUsageYet}</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm border-collapse">
+                    <thead>
+                      <tr className="border-b border-[var(--line)] text-xs text-[var(--ink-2)] text-start">
+                        <th className="py-3 pe-4 font-semibold text-start">{t.colService}</th>
+                        <th className="py-3 pe-4 font-semibold text-start">{t.colModel}</th>
+                        <th className="py-3 pe-4 font-semibold text-start">{t.colOk}</th>
+                        <th className="py-3 pe-4 font-semibold text-start">{t.col429}</th>
+                        <th className="py-3 pe-4 font-semibold text-start">{t.colErr}</th>
+                        <th className="py-3 pe-4 font-semibold text-start">{t.colLatency}</th>
+                        <th className="py-3 pe-4 font-semibold text-start">{t.colVolume}</th>
+                        <th className="py-3 font-semibold text-start">{t.colStatus}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {activeBuckets.map((b) => {
+                        const calls = b.callsOk + b.calls429 + b.callsError;
+                        const avgMs = calls > 0 ? Math.round(b.totalLatencyMs / calls) : 0;
+                        return (
+                          <tr
+                            key={`${b.service}:${b.provider}:${b.model}`}
+                            className="border-b border-[var(--line)] last:border-b-0 hover:bg-[var(--canvas-2)]"
+                          >
+                            <td className="py-3 pe-4 text-start font-medium uppercase text-xs text-[var(--brand-navy)]">
+                              <bdi dir="ltr">{b.service}</bdi>
+                            </td>
+                            <td className="py-3 pe-4 text-start font-mono text-xs">
+                              <bdi dir="ltr">
+                                {b.provider}/{b.model}
+                              </bdi>
+                            </td>
+                            <td className="py-3 pe-4 text-start text-xs font-semibold text-[var(--success)]">
+                              <bdi dir="ltr">{formatNum(b.callsOk)}</bdi>
+                            </td>
+                            <td className="py-3 pe-4 text-start text-xs text-[var(--warning)]">
+                              <bdi dir="ltr">{formatNum(b.calls429)}</bdi>
+                            </td>
+                            <td className="py-3 pe-4 text-start text-xs text-[var(--danger)]">
+                              <bdi dir="ltr">{formatNum(b.callsError)}</bdi>
+                            </td>
+                            <td className="py-3 pe-4 text-start text-xs text-[var(--ink-2)]">
+                              <bdi dir="ltr">{avgMs} ms</bdi>
+                            </td>
+                            <td className="py-3 pe-4 text-start text-xs text-[var(--ink-2)]">
+                              <bdi dir="ltr">
+                                {b.inputTokens + b.outputTokens > 0
+                                  ? `${formatNum(b.inputTokens + b.outputTokens)} tok`
+                                  : b.characters > 0
+                                    ? `${formatNum(b.characters)} chr`
+                                    : formatBytes(b.bytes)}
+                              </bdi>
+                            </td>
+                            <td className="py-3 text-start">
+                              <div className="space-y-1.5 min-w-[110px]">
+                                <StatusPill
+                                  ok={b.lastStatus === 'ok'}
+                                  warn={b.lastStatus === 'rate_limited'}
+                                  label={b.lastStatus}
+                                />
+                                <div className="w-24 h-1.5 rounded-full bg-[var(--canvas-3)] overflow-hidden flex">
+                                  <div
+                                    className="h-full bg-[var(--success)]"
+                                    style={{ width: `${calls > 0 ? Math.round((b.callsOk / calls) * 100) : 100}%` }}
+                                  />
+                                  {b.calls429 > 0 && (
+                                    <div
+                                      className="h-full bg-[var(--warning)]"
+                                      style={{ width: `${Math.round((b.calls429 / calls) * 100)}%` }}
+                                    />
+                                  )}
+                                  {b.callsError > 0 && (
+                                    <div
+                                      className="h-full bg-[var(--danger)]"
+                                      style={{ width: `${Math.round((b.callsError / calls) * 100)}%` }}
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {tab === 'sites' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* GHAEXPLORE Tourism Site Card */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                    {t.tourismSiteTitle}
+                  </h2>
+                  <p className="text-xs text-[var(--ink-2)] mt-1" dir="ltr">
+                    {data.tourism.siteUrl}
+                  </p>
+                </div>
+                <StatusPill ok label={t.online} />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {[
+                  [t.staysLabel, `${data.tourism.catalog.stays.published}/${data.tourism.catalog.stays.total}`],
+                  [t.activitiesLabel, `${data.tourism.catalog.activities.published}/${data.tourism.catalog.activities.total}`],
+                  [t.dishesLabel, `${data.tourism.catalog.dishes.published}/${data.tourism.catalog.dishes.total}`],
+                  [t.routesLabel, `${data.tourism.catalog.routes.published}/${data.tourism.catalog.routes.total}`],
+                  [t.articlesLabel, `${data.tourism.catalog.articles.published}/${data.tourism.catalog.articles.total}`],
+                  [t.partnersLabel, `${data.tourism.catalog.partnersActive}/${data.tourism.catalog.partnersTotal}`]
+                ].map(([label, val]) => (
+                  <div key={label} className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3">
+                    <p className="text-[11px] text-[var(--ink-2)]">{label}</p>
+                    <p className="text-lg font-semibold text-[var(--brand-navy)] mt-0.5" dir="ltr">
+                      {val}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-3 gap-3 pt-1">
+                <div className="rounded-xl bg-[var(--canvas-2)] p-3 border border-[var(--line)]">
+                  <p className="text-[11px] text-[var(--ink-2)]">{t.pendingBookings}</p>
+                  <p className="text-base font-semibold text-[var(--warning)]" dir="ltr">
+                    {data.tourism.bookings.pending}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[var(--canvas-2)] p-3 border border-[var(--line)]">
+                  <p className="text-[11px] text-[var(--ink-2)]">{t.receiptsPending}</p>
+                  <p className="text-base font-semibold text-[var(--info)]" dir="ltr">
+                    {data.tourism.bookings.receiptsToVerify}
+                  </p>
+                </div>
+                <div className="rounded-xl bg-[var(--canvas-2)] p-3 border border-[var(--line)]">
+                  <p className="text-[11px] text-[var(--ink-2)]">{t.confirmedBookings}</p>
+                  <p className="text-base font-semibold text-[var(--success)]" dir="ltr">
+                    {data.tourism.bookings.confirmed}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-3 pt-2">
+                <a
+                  href={data.tourism.siteUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--brand-teal-strong)] text-white text-xs font-semibold hover:bg-[var(--brand-navy)]"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>{t.openPublicSite}</span>
+                </a>
+                <a
+                  href={data.tourism.adminUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-2 h-10 px-4 rounded-xl border border-[var(--ink)] bg-[var(--canvas)] text-[var(--ink)] text-xs font-semibold hover:bg-[var(--canvas-2)]"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>{t.openAdminSite}</span>
+                </a>
+              </div>
+            </section>
+
+            {/* Right Column: Social Publisher + Telegram Webhook */}
+            <div className="space-y-6">
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Share2 className="w-5 h-5 text-[var(--brand-teal)]" />
+                    <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                      {t.publisherTitle}
+                    </h2>
+                  </div>
+                  <StatusPill
+                    ok={data.publisher.live.reachable}
+                    warn={!data.publisher.live.reachable}
+                    label={data.publisher.live.reachable ? t.online : t.offline}
+                  />
+                </div>
+
+                <WorkspaceAccountsBox
+                  title={t.ghaexploreAccountsTitle}
+                  live={data.publisher.live}
+                  labels={{
+                    online: t.online,
+                    offline: t.offline,
+                    groupsCountLabel: t.groupsCountLabel,
+                    templatesCountLabel: t.templatesCountLabel,
+                    socialPlatformsLabel: t.socialPlatformsLabel
+                  }}
+                />
+
+                <form onSubmit={handleSavePublisher} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--ink)] mb-1">
+                      {t.publisherUrlLabel}
+                    </label>
+                    <input
+                      type="url"
+                      value={pubUrl}
+                      onChange={(e) => setPubUrl(e.target.value)}
+                      dir="ltr"
+                      placeholder="https://publisher-tunnel.trycloudflare.com"
+                      className="w-full h-11 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs font-mono"
+                    />
+                    <p className="text-[11px] text-[var(--ink-2)] mt-1">{t.publisherUrlHelp}</p>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--ink)] mb-1">
+                      {t.workspaceLabel}
+                    </label>
+                    {data.publisherBot.workspaces.length > 0 ? (
+                      <select
+                        value={pubWorkspace}
+                        onChange={(e) => setPubWorkspace(e.target.value)}
+                        className="w-full h-11 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs font-medium"
+                      >
+                        {data.publisherBot.workspaces.map((ws) => (
+                          <option key={ws.id} value={ws.id}>
+                            {ws.name} ({ws.id})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={pubWorkspace}
+                        onChange={(e) => setPubWorkspace(e.target.value)}
+                        dir="ltr"
+                        className="w-full h-11 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs font-mono"
+                      />
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <button
+                      type="submit"
+                      disabled={savingPub}
+                      className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--brand-navy)] text-white text-xs font-semibold hover:bg-[var(--brand-teal-strong)] disabled:opacity-50"
+                    >
+                      <Link2 className="w-4 h-4" />
+                      <span>{savingPub ? t.saving : t.savePublisher}</span>
+                    </button>
+                    {pubFeedback && <span className="text-xs text-[var(--ink-2)]">{pubFeedback}</span>}
+                  </div>
+                </form>
+              </section>
+
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Radio className="w-5 h-5 text-[var(--brand-teal)]" />
+                    <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                      {t.telegramTitle}
+                    </h2>
+                  </div>
+                  <StatusPill
+                    ok={Boolean(data.telegram.webhookUrl)}
+                    label={data.telegram.webhookUrl ? 'Connected' : t.offline}
+                  />
+                </div>
+
+                <div className="text-xs text-[var(--ink-2)] space-y-1 bg-[var(--canvas-2)] border border-[var(--line)] rounded-xl p-3" dir="ltr">
+                  <p className="font-mono break-all">URL: {data.telegram.webhookUrl || 'Not set'}</p>
+                  <p>
+                    IP: {data.telegram.ipAddress || '-'} · Pending: {data.telegram.pendingUpdateCount} · Secret:{' '}
+                    {data.telegram.secretEnabled ? 'ON' : 'OFF'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={handleSyncWebhook}
+                    disabled={syncingHook}
+                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--brand-teal-strong)] text-white text-xs font-semibold hover:bg-[var(--brand-navy)] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${syncingHook ? 'animate-spin' : ''}`} />
+                    <span>{syncingHook ? t.syncing : t.syncWebhookBtn}</span>
+                  </button>
+                  {hookFeedback && (
+                    <span className="text-xs text-[var(--success)] font-mono truncate" dir="ltr">
+                      {hookFeedback}
+                    </span>
+                  )}
+                </div>
+              </section>
+
+              {/* Dedicated Publisher-Only Bot (@ABRIDEAGENT_BOT) */}
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Bot className="w-5 h-5 text-[var(--brand-teal)]" />
+                    <div>
+                      <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                        {t.publisherBotTitle}
+                      </h2>
+                      <p className="text-xs text-[var(--ink-2)] mt-0.5">{t.publisherBotSub}</p>
+                    </div>
+                  </div>
+                  <StatusPill
+                    ok={Boolean(data.publisherBot.webhookUrl)}
+                    warn={!data.publisherBot.webhookUrl}
+                    label={data.publisherBot.webhookUrl ? 'Connected' : t.offline}
+                  />
+                </div>
+
+                <div className="text-xs text-[var(--ink-2)] space-y-1 bg-[var(--canvas-2)] border border-[var(--line)] rounded-xl p-3" dir="ltr">
+                  <p className="font-semibold text-[var(--brand-navy)]">
+                    @{data.publisherBot.username || 'ABRIDEAGENT_BOT'} · Workspace: {data.publisherBot.config.workspaceLabel}
+                  </p>
+                  <p className="font-mono break-all">
+                    URL: {data.publisherBot.webhookUrl || 'Not bound yet'}
+                  </p>
+                  <p>
+                    Pending: {data.publisherBot.pendingUpdateCount} · Secret: {data.publisherBot.secretEnabled ? 'ON' : 'OFF'}
+                  </p>
+                </div>
+
+                <WorkspaceAccountsBox
+                  title={t.abrideAccountsTitle}
+                  live={data.publisherBot.live}
+                  labels={{
+                    online: t.online,
+                    offline: t.offline,
+                    groupsCountLabel: t.groupsCountLabel,
+                    templatesCountLabel: t.templatesCountLabel,
+                    socialPlatformsLabel: t.socialPlatformsLabel
+                  }}
+                />
+
+                <form onSubmit={handleSavePublisherBot} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--ink)] mb-1">
+                      {t.targetProjectLabel}
+                    </label>
+                    {data.publisherBot.workspaces.length > 0 ? (
+                      <select
+                        value={pubBotWs}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setPubBotWs(id);
+                          const found = data.publisherBot.workspaces.find((w) => w.id === id);
+                          if (found) setPubBotLabel(found.name);
+                        }}
+                        className="w-full h-11 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs font-medium"
+                      >
+                        {data.publisherBot.workspaces.map((ws) => (
+                          <option key={ws.id} value={ws.id}>
+                            {ws.name} ({ws.id})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={pubBotWs}
+                        onChange={(e) => setPubBotWs(e.target.value)}
+                        dir="ltr"
+                        className="w-full h-11 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs font-mono"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--ink)] mb-1">
+                      {t.projectBriefLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={pubBotBrief}
+                      onChange={(e) => setPubBotBrief(e.target.value)}
+                      placeholder={t.projectBriefPlaceholder}
+                      className="w-full h-11 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--ink)] mb-1">
+                      {t.botPublisherUrlLabel}
+                    </label>
+                    <input
+                      type="url"
+                      value={pubBotUrl}
+                      onChange={(e) => setPubBotUrl(e.target.value)}
+                      dir="ltr"
+                      placeholder={data.publisher.baseUrl}
+                      className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--ink)] mb-1">
+                      {t.botPublisherKeyLabel}
+                    </label>
+                    <input
+                      type="password"
+                      name="abride_optional_api_token"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      readOnly={!pubBotKeyUnlocked}
+                      onFocus={() => setPubBotKeyUnlocked(true)}
+                      value={pubBotKey}
+                      onChange={(e) => setPubBotKey(e.target.value)}
+                      dir="ltr"
+                      placeholder={data.publisherBot.config.hasCustomApiKey ? '********' : 'fbp_...'}
+                      className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs font-mono"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="submit"
+                      disabled={savingPubBot}
+                      className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--brand-navy)] text-white text-xs font-semibold hover:bg-[var(--brand-teal-strong)] disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${savingPubBot ? 'animate-spin' : ''}`} />
+                      <span>{savingPubBot ? t.saving : t.saveAndBindBot}</span>
+                    </button>
+                    {pubBotFeedback && (
+                      <span className="text-xs text-[var(--success)] font-mono truncate" dir="ltr">
+                        {pubBotFeedback}
+                      </span>
+                    )}
+                  </div>
+                </form>
+              </section>
+            </div>
+          </div>
+        )}
+
+        {tab === 'copilot' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Interactive Voice Copilot */}
+            <section className="lg:col-span-6 bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)] flex flex-col min-h-[480px]">
+              <div className="flex items-center justify-between gap-2 pb-4 border-b border-[var(--line)]">
+                <div className="flex items-center gap-2.5">
+                  <Bot className="w-5 h-5 text-[var(--brand-teal)]" />
+                  <h2 className="text-base font-semibold text-[var(--brand-navy)]">{t.copilotTitle}</h2>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto py-4 space-y-3 max-h-[380px]">
+                {turns.length === 0 ? (
+                  <p className="text-sm text-[var(--ink-2)] text-center py-12">
+                    {t.copilotPlaceholder}
+                  </p>
+                ) : (
+                  turns.map((turn) => (
+                    <div
+                      key={turn.id}
+                      className={`rounded-2xl p-3.5 text-sm max-w-[90%] ${
+                        turn.role === 'user'
+                          ? 'bg-[var(--brand-navy)] text-white ms-auto'
+                          : 'bg-[var(--canvas-2)] border border-[var(--line)] text-[var(--ink)] me-auto'
+                      }`}
+                    >
+                      <p className="whitespace-pre-wrap leading-relaxed">{turn.text}</p>
+                      {turn.audioUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void new Audio(turn.audioUrl).play().catch(() => {})}
+                          className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-teal-strong)]"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>{t.playVoice}</span>
+                        </button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-[var(--line)] space-y-2">
+                {busyStage !== 'idle' && (
+                  <p className="text-xs text-[var(--brand-teal-strong)] font-medium">
+                    {busyStage === 'transcribing' ? t.transcribing : t.thinking}
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={toggleMic}
+                    disabled={busyStage !== 'idle'}
+                    aria-label={recording ? t.stopMic : t.startMic}
+                    className={`h-11 w-11 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                      recording
+                        ? 'bg-[var(--danger)] text-white'
+                        : 'bg-[var(--brand-teal-soft)] text-[var(--brand-teal-strong)] hover:bg-[var(--brand-teal)] hover:text-white'
+                    }`}
+                  >
+                    {recording ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                  </button>
+
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void sendCopilotMessage(chatInput);
+                      }
+                    }}
+                    placeholder={t.copilotPlaceholder}
+                    className="flex-1 h-11 px-3.5 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-sm"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => void sendCopilotMessage(chatInput)}
+                    disabled={busyStage !== 'idle' || !chatInput.trim()}
+                    className="h-11 px-4 rounded-xl bg-[var(--brand-teal-strong)] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span className="hidden sm:inline">{t.send}</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* Right Column: Telegram History + Media + Audit Log */}
+            <div className="lg:col-span-6 space-y-6">
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+                <h2 className="text-sm font-semibold text-[var(--brand-navy)] mb-3">
+                  {t.telegramSessionTitle}
+                </h2>
+                {data.telegram.history.length === 0 ? (
+                  <p className="text-xs text-[var(--ink-2)]">{t.noItems}</p>
+                ) : (
+                  <div className="space-y-2 max-h-48 overflow-y-auto">
+                    {data.telegram.history.slice(-6).map((m, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl bg-[var(--canvas-2)] border border-[var(--line)] px-3 py-2 text-xs"
+                      >
+                        <span className="font-semibold text-[var(--brand-navy)] me-2">
+                          {m.role === 'user' ? 'Admin:' : 'Amina:'}
+                        </span>
+                        <span className="text-[var(--ink-2)]">{m.content.slice(0, 180)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+                <div className="flex items-center gap-2 mb-3">
+                  <ImageIcon className="w-4 h-4 text-[var(--brand-teal)]" />
+                  <h2 className="text-sm font-semibold text-[var(--brand-navy)]">
+                    {t.recentMediaTitle}
+                  </h2>
+                </div>
+                {data.recentMedia.length === 0 ? (
+                  <p className="text-xs text-[var(--ink-2)]">{t.noItems}</p>
+                ) : (
+                  <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+                    {data.recentMedia.slice(0, 12).map((m) => (
+                      <a
+                        key={m.url}
+                        href={m.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="aspect-square rounded-lg overflow-hidden border border-[var(--line)] bg-[var(--canvas-2)] block"
+                      >
+                        <Image
+                          src={m.url}
+                          alt={m.caption || 'Media'}
+                          width={120}
+                          height={120}
+                          unoptimized
+                          className="w-full h-full object-cover"
+                        />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
+                <h2 className="text-sm font-semibold text-[var(--brand-navy)] mb-3">
+                  {t.auditLogTitle}
+                </h2>
+                {data.auditLogs.length === 0 ? (
+                  <p className="text-xs text-[var(--ink-2)]">{t.noItems}</p>
+                ) : (
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                    {data.auditLogs.slice(0, 10).map((log) => (
+                      <div
+                        key={log.id}
+                        className="flex items-center justify-between gap-2 text-xs border-b border-[var(--line)] last:border-b-0 py-1.5"
+                      >
+                        <span className="font-mono text-[var(--brand-navy)] truncate" dir="ltr">
+                          {log.action} · {log.entity}
+                        </span>
+                        <span className="text-[11px] text-[var(--ink-3)] shrink-0" dir="ltr">
+                          {log.created_at.slice(0, 16).replace('T', ' ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

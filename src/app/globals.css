@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-cairo), var(--font-jakarta), system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-brand-navy: #0F2454;
+  --color-brand-teal: #2095AE;
+  --color-brand-teal-strong: #17798F;
+  --color-brand-teal-soft: #E6F4F7;
+  --color-brand-gold: #E4A853;
+
+  --color-ink: #222222;
+  --color-ink-2: #6A6A6A;
+  --color-ink-3: #8A8A8A;
+
+  --color-line: #DDDDDD;
+  --color-line-strong: #B0B0B0;
+
+  --color-canvas: #FFFFFF;
+  --color-canvas-2: #F7F7F7;
+  --color-canvas-3: #EBEBEB;
+
+  --color-success: #1F8A5B;
+  --color-warning: #C97A00;
+  --color-danger: #C13515;
+  --color-info: #2095AE;
+}
+
+:root {
+  --brand-navy: #0F2454;
+  --brand-teal: #2095AE;
+  --brand-teal-strong: #17798F;
+  --brand-teal-soft: #E6F4F7;
+  --brand-gold: #E4A853;
+  --ink: #222222;
+  --ink-2: #6A6A6A;
+  --ink-3: #8A8A8A;
+  --line: #DDDDDD;
+  --line-strong: #B0B0B0;
+  --canvas: #FFFFFF;
+  --canvas-2: #F7F7F7;
+  --canvas-3: #EBEBEB;
+  --success: #1F8A5B;
+  --warning: #C97A00;
+  --danger: #C13515;
+  --info: #2095AE;
+  --sh-1: 0 1px 2px rgba(0, 0, 0, 0.06), 0 4px 12px rgba(0, 0, 0, 0.05);
+  --sh-2: 0 6px 20px rgba(15, 36, 84, 0.09);
+}
+
+html,
+body {
+  background-color: var(--canvas-2);
+  color: var(--ink);
+  min-height: 100%;
+}

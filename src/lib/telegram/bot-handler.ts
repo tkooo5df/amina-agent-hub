@@ -1,0 +1,1777 @@
+import 'server-only';
+import type { ModelMessage } from 'ai';
+import { ADMIN_VOICE_LLM_FALLBACKS, createAdminVoiceAgent } from '@/lib/ai/admin-voice';
+import { createPublisherOnlyAgent } from '@/lib/ai/publisher-agent';
+import { isPublisherJobAcked, markPublisherJobAcked } from '@/lib/ai/publisher-client';
+import type { AdminCreatableKind, Json } from '@/types/shared';
+import {
+  describeVideoWithGemini,
+  synthesizeSpeechWithGemini,
+  transcribeAudioWithGemini
+} from '@/lib/ai/voice-services';
+import {
+  uploadBufferToCloudinary,
+  uploadMediaBufferToCloudinary
+} from '@/lib/cloudinary/server';
+import { recordAiUsage, hydrateAiUsageFromDb, flushAiUsageToDb } from '@/lib/ai/usage-tracker';
+import { createAdminClient } from '@/lib/supabase/admin';
+import {
+  flushTelegramSessionToDb,
+  getTelegramSession,
+  hydrateTelegramSessionFromDb,
+  recordUploadedMediaHistory,
+  resetTelegramSession,
+  saveTelegramSession,
+  type FocusedListingSummary
+} from '@/lib/telegram/session-store';
+import {
+  buildUsageReportText,
+  getUsageInlineKeyboard,
+  type UsageTab
+} from '@/lib/telegram/usage-menu';
+
+export interface TelegramVoiceFile {
+  file_id: string;
+  file_unique_id?: string;
+  duration?: number;
+  mime_type?: string;
+  file_size?: number;
+}
+
+export interface TelegramPhotoSize {
+  file_id: string;
+  file_unique_id?: string;
+  width: number;
+  height: number;
+  file_size?: number;
+}
+
+export interface TelegramDocument {
+  file_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
+export interface TelegramMessage {
+  message_id: number;
+  from?: {
+    id: number;
+    is_bot?: boolean;
+    first_name?: string;
+    username?: string;
+    language_code?: string;
+  };
+  chat: {
+    id: number;
+    type: string;
+  };
+  media_group_id?: string;
+  text?: string;
+  caption?: string;
+  voice?: TelegramVoiceFile;
+  audio?: TelegramVoiceFile;
+  video?: {
+    file_id: string;
+    mime_type?: string;
+    file_size?: number;
+    duration?: number;
+  };
+  photo?: TelegramPhotoSize[];
+  document?: TelegramDocument;
+}
+
+export interface TelegramCallbackQuery {
+  id: string;
+  from: {
+    id: number;
+    is_bot?: boolean;
+    first_name?: string;
+    username?: string;
+  };
+  message?: {
+    message_id: number;
+    chat: {
+      id: number;
+      type: string;
+    };
+  };
+  data?: string;
+}
+
+export interface TelegramUpdate {
+  update_id: number;
+  message?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
+}
+
+export interface TelegramBotProfile {
+  botKey: string;
+  botToken?: string;
+  agentMode: 'full' | 'publisher_only';
+  defaultWorkspaceId?: string;
+  workspaceLabel?: string;
+  cloudinaryFolder?: string;
+  welcomeText?: string;
+}
+
+function getDefaultBotProfile(): TelegramBotProfile {
+  return {
+    botKey: 'default',
+    botToken: getTelegramBotToken() || undefined,
+    agentMode: 'full',
+    cloudinaryFolder: 'ghaexplore/telegram'
+  };
+}
+
+interface PhotoBatchBucket {
+  profile: TelegramBotProfile;
+  chatId: number;
+  userId?: number;
+  firstMessageId: number;
+  captions: string[];
+  urls: string[];
+  inflight: number;
+  waiters: Array<() => void>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const MAX_TELEGRAM_MEDIA_BYTES = 19 * 1024 * 1024;
+const ALBUM_SETTLE_MS = 1400;
+
+const photoBatchBuckets = new Map<string, PhotoBatchBucket>();
+const chatTurnLocks = new Map<string, Promise<void>>();
+const processedUpdateIds = new Set<string>();
+
+function isServerlessWebhookRuntime(): boolean {
+  return Boolean(
+    (process.env.VERCEL === '1' || process.env.VERCEL_ENV) &&
+      process.env.VITEST !== 'true' &&
+      process.env.NODE_ENV !== 'test'
+  );
+}
+
+function trackUpdateIdOnce(updateId: number, botKey: string = 'default'): boolean {
+  if (!Number.isFinite(updateId) || updateId <= 0) return true;
+  const scoped = `${botKey}:${updateId}`;
+  if (processedUpdateIds.has(scoped)) return false;
+  processedUpdateIds.add(scoped);
+  if (processedUpdateIds.size > 300) {
+    const first = processedUpdateIds.values().next().value;
+    if (first !== undefined) processedUpdateIds.delete(first);
+  }
+  return true;
+}
+
+export async function handleDistributedServerlessPhotoBatch(params: {
+  profile?: TelegramBotProfile;
+  chatId: number;
+  userId?: number;
+  messageId: number;
+  mediaGroupId?: string;
+  caption?: string;
+  uploadPhoto: () => Promise<string>;
+}): Promise<{ handled: boolean; reason?: string }> {
+  const profile = params.profile || getDefaultBotProfile();
+  const botKey = profile.botKey || 'default';
+  const admin = createAdminClient();
+  const batchId = params.mediaGroupId ? `album:${params.mediaGroupId}` : 'rapid-burst';
+  const scopePrefix = botKey === 'default' ? `${params.chatId}` : `${botKey}:${params.chatId}`;
+  const itemKey = `telegram_batch_item:${scopePrefix}:${batchId}:${params.messageId}`;
+  const leaderKey = `telegram_batch_leader:${scopePrefix}:${batchId}`;
+  const clockKey = `telegram_batch_clock:${scopePrefix}:${batchId}`;
+  const prefixPattern = `telegram_batch_item:${scopePrefix}:${batchId}:%`;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const cleanCaption = (params.caption || '').trim();
+
+  // 1. Register pending slot AND claim leadership BEFORE slow Telegram/Cloudinary network I/O
+  await Promise.all([
+    admin.from('site_settings').upsert({
+      key: itemKey,
+      value: {
+        status: 'uploading',
+        caption: cleanCaption,
+        messageId: params.messageId,
+        createdAtMs: nowMs
+      } as Json,
+      is_public: false,
+      updated_at: nowIso
+    }),
+    admin.from('site_settings').upsert({
+      key: clockKey,
+      value: { lastActivityMs: nowMs } as Json,
+      is_public: false,
+      updated_at: nowIso
+    })
+  ]);
+
+  const { error: leaderErr } = await admin.from('site_settings').insert({
+    key: leaderKey,
+    value: { messageId: params.messageId, createdAtMs: nowMs } as Json,
+    is_public: false,
+    updated_at: nowIso
+  });
+
+  // Safety recovery if a stale crashed leader lock > 45s old exists
+  let isLeader = !leaderErr;
+  if (leaderErr) {
+    const { data: existingLeader } = await admin
+      .from('site_settings')
+      .select('value')
+      .eq('key', leaderKey)
+      .maybeSingle();
+    const createdAtMs = Number((existingLeader?.value as { createdAtMs?: number } | null)?.createdAtMs || 0);
+    if (createdAtMs > 0 && Date.now() - createdAtMs > 45000) {
+      await admin.from('site_settings').delete().eq('key', leaderKey);
+      const retry = await admin.from('site_settings').insert({
+        key: leaderKey,
+        value: { messageId: params.messageId, createdAtMs: Date.now() } as Json,
+        is_public: false,
+        updated_at: new Date().toISOString()
+      });
+      isLeader = !retry.error;
+    }
+  }
+
+  // 2. Upload this photo to Cloudinary and mark its slot ready
+  let uploadedUrl = '';
+  try {
+    uploadedUrl = await params.uploadPhoto();
+    const readyMs = Date.now();
+    await Promise.all([
+      admin.from('site_settings').upsert({
+        key: itemKey,
+        value: {
+          status: 'ready',
+          url: uploadedUrl,
+          caption: cleanCaption,
+          messageId: params.messageId,
+          createdAtMs: nowMs
+        } as Json,
+        is_public: false,
+        updated_at: new Date(readyMs).toISOString()
+      }),
+      admin.from('site_settings').upsert({
+        key: clockKey,
+        value: { lastActivityMs: readyMs } as Json,
+        is_public: false,
+        updated_at: new Date(readyMs).toISOString()
+      })
+    ]);
+  } catch (err) {
+    await admin.from('site_settings').delete().eq('key', itemKey);
+    if (!isLeader) throw err;
+  }
+
+  if (!isLeader) {
+    return { handled: true, reason: 'album_item_uploaded' };
+  }
+
+  // 3. Leader waits until ALL sibling uploads finish AND quiet settle window passes
+  const settleQuietMs = params.mediaGroupId ? 1900 : 2500;
+  const pollIntervalMs = 550;
+  const maxWaitMs = 15000;
+  const waitStartMs = Date.now();
+
+  let readyRows: Array<{ key: string; url: string; caption: string; messageId: number }> = [];
+
+  while (Date.now() - waitStartMs < maxWaitMs) {
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+
+    const [{ data: rows }, { data: clockRow }] = await Promise.all([
+      admin.from('site_settings').select('key, value').like('key', prefixPattern),
+      admin.from('site_settings').select('value').eq('key', clockKey).maybeSingle()
+    ]);
+
+    const currentNow = Date.now();
+    let anyActiveUpload = false;
+    const collectedReady: Array<{ key: string; url: string; caption: string; messageId: number }> = [];
+
+    for (const r of rows || []) {
+      const val = (r.value || {}) as {
+        status?: string;
+        url?: string;
+        caption?: string;
+        messageId?: number;
+        createdAtMs?: number;
+      };
+      if (val.status === 'uploading') {
+        if (currentNow - Number(val.createdAtMs || 0) < 20000) {
+          anyActiveUpload = true;
+        }
+      } else if (val.status === 'ready' && val.url) {
+        collectedReady.push({
+          key: r.key,
+          url: String(val.url),
+          caption: String(val.caption || ''),
+          messageId: Number(val.messageId || 0)
+        });
+      }
+    }
+
+    readyRows = collectedReady.sort((a, b) => a.messageId - b.messageId);
+    const lastActivityMs = Number(
+      (clockRow?.value as { lastActivityMs?: number } | null)?.lastActivityMs || waitStartMs
+    );
+
+    if (!anyActiveUpload && currentNow - lastActivityMs >= settleQuietMs) {
+      break;
+    }
+  }
+
+  // Delete ONLY consumed keys + leader/clock locks so new arrivals right after never get dropped
+  const consumedKeys = readyRows.map((x) => x.key);
+  await Promise.all([
+    admin.from('site_settings').delete().eq('key', leaderKey),
+    admin.from('site_settings').delete().eq('key', clockKey),
+    consumedKeys.length > 0 ? admin.from('site_settings').delete().in('key', consumedKeys) : Promise.resolve()
+  ]);
+
+  if (readyRows.length === 0 && uploadedUrl) {
+    readyRows = [
+      {
+        key: itemKey,
+        url: uploadedUrl,
+        caption: cleanCaption,
+        messageId: params.messageId
+      }
+    ];
+  }
+
+  if (readyRows.length === 0) {
+    return { handled: false, reason: 'photo_error' };
+  }
+
+  const urls = readyRows.map((x) => x.url);
+  const captions = readyRows.map((x) => x.caption).filter(Boolean);
+  const session = await hydrateTelegramSessionFromDb(params.chatId, botKey);
+  const mergedPhotos = Array.from(new Set([...session.uploadedPhotos, ...urls]));
+  saveTelegramSession(params.chatId, { uploadedPhotos: mergedPhotos }, botKey);
+  await flushTelegramSessionToDb(params.chatId, botKey);
+
+  const captionText = captions.join('\n').trim();
+  const locale = captionText ? detectLanguageFromText(captionText) : 'ar';
+  const promptText = captionText
+    ? `${captionText}\n[Uploaded ${urls.length} photo(s) now; total staged photos (${mergedPhotos.length}): ${mergedPhotos.join(', ')}]`
+    : `تم إرسال ${urls.length} صور جديدة بدون وصف أو كابشن بعد (DO NOT publish or create a listing yet — confirm receipt and ask Boss Amine warmly for the description/caption and destination!).\n[Uploaded ${urls.length} photo(s) now; total staged photos (${mergedPhotos.length}): ${mergedPhotos.join(', ')}]`;
+
+  return executeAdminTurn({
+    profile,
+    chatId: params.chatId,
+    userId: params.userId,
+    replyToMessageId: readyRows[0]?.messageId || params.messageId,
+    promptText,
+    locale
+  });
+}
+
+export function getTelegramBotToken(): string | null {
+  return process.env.TELEGRAM_BOT_TOKEN?.trim() || null;
+}
+
+export function getPublisherTelegramBotToken(): string | null {
+  return process.env.PUBLISHER_TELEGRAM_BOT_TOKEN?.trim() || null;
+}
+
+export function getAllowedTelegramAdminIds(): Set<string> {
+  const raw = process.env.TELEGRAM_ADMIN_CHAT_ID || '';
+  return new Set(
+    raw
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+  );
+}
+
+export function isTelegramAdminAuthorized(chatId: number, userId?: number): boolean {
+  const allowed = getAllowedTelegramAdminIds();
+  if (allowed.size === 0) return false;
+  if (allowed.has(String(chatId))) return true;
+  if (userId !== undefined && allowed.has(String(userId))) return true;
+  return false;
+}
+
+export function detectLanguageFromText(text: string): 'ar' | 'fr' | 'en' {
+  const clean = text.trim();
+  if (!clean) return 'ar';
+
+  // Arabic script (includes Algerian Darija mixed with French words)
+  if (/[\u0600-\u06FF]/.test(clean)) {
+    return 'ar';
+  }
+
+  // Algerian Darija / Arabizi spoken words transcribed in Latin script
+  if (/\b(wach|wash|kifach|kifesh|wela|walla|mazal|kmelti|kmalt|chouf|shouf|darija|darja|yakho|sahit|barka|rabi|khoya)\b/i.test(clean)) {
+    return 'ar';
+  }
+
+  // French accents or common French admin/hospitality vocabulary
+  if (
+    /[éèêëàâäîïôöùûüçœ]/i.test(clean) ||
+    /\b(bonjour|bonsoir|salut|merci|combien|réservation|reservation|ajouter|maison|chambre|prix|statut|aujourd|avec|pour|dans|les|des|une|est|sont|quel|quelle|confirmer|annuler|refuser|publier)\b/i.test(
+      clean
+    )
+  ) {
+    return 'fr';
+  }
+
+  // ASCII English check
+  if (/[a-zA-Z]/.test(clean)) {
+    return 'en';
+  }
+
+  return 'ar';
+}
+
+function formatReplyForTelegram(text: string): string {
+  return text.replace(/\[([^\]]+)\]\((\/[^)]+)\)/g, '$1 ($2)').trim();
+}
+
+function enqueueChatTurn<T>(chatId: number, botKey: string, fn: () => Promise<T>): Promise<T> {
+  const lockKey = `${botKey}:${chatId}`;
+  const previous = chatTurnLocks.get(lockKey) || Promise.resolve();
+  const next = previous.catch(() => {}).then(fn);
+  const tail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  chatTurnLocks.set(lockKey, tail);
+  return next;
+}
+
+export async function callTelegramApi<T = unknown>(
+  method: string,
+  body: Record<string, unknown> | FormData,
+  tokenOverride?: string,
+  timeoutMs: number = 30000
+): Promise<T> {
+  const token = tokenOverride || getTelegramBotToken();
+  if (!token) {
+    throw new Error('TELEGRAM_BOT_TOKEN is missing');
+  }
+
+  const isFormData = body instanceof FormData;
+  const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: isFormData ? undefined : { 'Content-Type': 'application/json' },
+    body: isFormData ? body : JSON.stringify(body)
+  });
+
+  const data = (await response.json()) as { ok: boolean; result?: T; description?: string };
+  if (!response.ok || !data.ok) {
+    throw new Error(`Telegram ${method} failed: ${data.description || response.status}`);
+  }
+  return data.result as T;
+}
+
+async function sendTelegramText(
+  chatId: number,
+  text: string,
+  replyToMessageId?: number,
+  replyMarkup?: Record<string, unknown>,
+  tokenOverride?: string
+): Promise<number | undefined> {
+  const trimmed = text.slice(0, 4000);
+  const res = await callTelegramApi<{ message_id?: number }>(
+    'sendMessage',
+    {
+      chat_id: chatId,
+      text: trimmed,
+      ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+    },
+    tokenOverride
+  );
+  return res?.message_id;
+}
+
+async function sendTelegramPhotoPreview(
+  chatId: number,
+  imageUrls: string[],
+  caption?: string,
+  replyToMessageId?: number,
+  tokenOverride?: string
+): Promise<void> {
+  const valid = Array.from(new Set(imageUrls.filter((u) => /^https?:\/\//i.test(u)))).slice(0, 4);
+  if (valid.length === 0) return;
+  try {
+    if (valid.length === 1) {
+      await callTelegramApi(
+        'sendPhoto',
+        {
+          chat_id: chatId,
+          photo: valid[0],
+          ...(caption ? { caption: caption.slice(0, 1000) } : {}),
+          ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {})
+        },
+        tokenOverride
+      );
+      return;
+    }
+    await callTelegramApi(
+      'sendMediaGroup',
+      {
+        chat_id: chatId,
+        media: valid.map((url, idx) => ({
+          type: 'photo',
+          media: url,
+          ...(idx === 0 && caption ? { caption: caption.slice(0, 1000) } : {})
+        })),
+        ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {})
+      },
+      tokenOverride
+    );
+  } catch (err) {
+    console.warn('[telegram] photo preview send warning:', err);
+  }
+}
+
+function isActionExecutionPrompt(promptText: string): boolean {
+  const text = promptText.trim();
+  if (text.length < 8) return false;
+  return /(عدل|عدلي|بدل|بدلي|جيب|جيبي|ابحث|حوس|حط|حطي|ارفع|ارفعي|اضف|أضف|زيد|زيدي|انشر|انشري|انشئ|أنشئ|اصنع|اصنعي|احذف|امسح|صور|صورة|تصاور|مقال|ارتيكل|كتبيه|اكتب|أطول|طول|تعديل|تحديث|سعر|قصر|موقع|غرداية|يزقن|photo|image|google|article|blog|modifier|changer|ajouter|publier|créer|update|edit|create|search|generate)/i.test(
+    text
+  );
+}
+
+const quickVoiceAckCache = new Map<'ar' | 'fr' | 'en', { buffer: Buffer; mimeType: string }>();
+
+async function sendQuickVoiceAck(
+  chatId: number,
+  locale: 'ar' | 'fr' | 'en',
+  replyToMessageId?: number,
+  tokenOverride?: string
+): Promise<void> {
+  const ackPhrase =
+    locale === 'fr'
+      ? "Bien reçu Boss Amine, je m'en occupe tout de suite."
+      : locale === 'en'
+        ? 'Got it Boss Amine, working on it now.'
+        : 'حاضر البوس أمين، راني نخدمها لك دوك.';
+
+  try {
+    let audio = quickVoiceAckCache.get(locale);
+    if (!audio) {
+      await callTelegramApi(
+        'sendChatAction',
+        {
+          chat_id: chatId,
+          action: 'record_voice'
+        },
+        tokenOverride
+      ).catch(() => {});
+      audio = await synthesizeSpeechWithGemini({
+        text: ackPhrase,
+        locale
+      });
+      if (audio?.buffer?.length) {
+        quickVoiceAckCache.set(locale, audio);
+      }
+    }
+    if (audio?.buffer?.length) {
+      await sendTelegramAudio(chatId, audio.buffer, audio.mimeType, replyToMessageId, tokenOverride);
+    }
+  } catch (err) {
+    console.warn('[telegram] quick voice ack skipped:', err);
+  }
+}
+
+async function sendTelegramAudio(
+  chatId: number,
+  audioBuffer: Buffer,
+  mimeType: string,
+  replyToMessageId?: number,
+  tokenOverride?: string
+): Promise<void> {
+  if (!audioBuffer || audioBuffer.length === 0) {
+    throw new Error('Generated audio buffer is empty');
+  }
+  const isOgg = mimeType.includes('ogg');
+  const isMp3 = mimeType.includes('mp3') || mimeType.includes('mpeg');
+  const ext = isOgg ? 'ogg' : isMp3 ? 'mp3' : 'wav';
+  const useVoiceEndpoint = isOgg || isMp3;
+
+  const formData = new FormData();
+  formData.append('chat_id', String(chatId));
+  if (replyToMessageId) {
+    formData.append('reply_to_message_id', String(replyToMessageId));
+  }
+
+  const blob = new Blob([new Uint8Array(audioBuffer)], { type: mimeType });
+  if (useVoiceEndpoint) {
+    formData.append('voice', blob, `amina-reply.${ext}`);
+    await callTelegramApi('sendVoice', formData, tokenOverride);
+    return;
+  }
+
+  formData.append('title', 'Amina Agent Reply');
+  formData.append('performer', 'Amina Copilot');
+  formData.append('audio', blob, `amina-reply.${ext}`);
+  await callTelegramApi('sendAudio', formData, tokenOverride);
+}
+
+async function downloadTelegramFileById(
+  fileId: string,
+  fileSize?: number,
+  fallbackMime: string = 'application/octet-stream',
+  tokenOverride?: string
+): Promise<{
+  buffer: Buffer;
+  mimeType: string;
+}> {
+  const token = tokenOverride || getTelegramBotToken();
+  if (!token) {
+    throw new Error('TELEGRAM_BOT_TOKEN is missing');
+  }
+
+  if (fileSize && fileSize > MAX_TELEGRAM_MEDIA_BYTES) {
+    throw new Error('Telegram file exceeds 19MB limit');
+  }
+
+  const fileInfo = await callTelegramApi<{ file_path?: string; file_size?: number }>(
+    'getFile',
+    {
+      file_id: fileId
+    },
+    token
+  );
+
+  if (!fileInfo.file_path) {
+    throw new Error('Telegram file_path missing');
+  }
+  if (fileInfo.file_size && fileInfo.file_size > MAX_TELEGRAM_MEDIA_BYTES) {
+    throw new Error('Telegram file exceeds 19MB limit');
+  }
+
+  const fileUrl = `https://api.telegram.org/file/bot${token}/${fileInfo.file_path}`;
+  const res = await fetch(fileUrl, { signal: AbortSignal.timeout(20000) });
+  if (!res.ok) {
+    throw new Error(`Failed to download Telegram file: ${res.status}`);
+  }
+
+  const buffer = Buffer.from(await res.arrayBuffer());
+  return { buffer, mimeType: fallbackMime };
+}
+
+async function consumeActivePhotoBucketsForChat(
+  chatId: number,
+  botKey: string = 'default'
+): Promise<{
+  captions: string[];
+  urls: string[];
+}> {
+  const prefix = `${botKey}:${chatId}:`;
+  const matchingKeys = Array.from(photoBatchBuckets.keys()).filter((key) =>
+    key.startsWith(prefix)
+  );
+  const captions: string[] = [];
+  const urls: string[] = [];
+
+  for (const key of matchingKeys) {
+    const bucket = photoBatchBuckets.get(key);
+    if (!bucket) continue;
+
+    if (bucket.timer) {
+      clearTimeout(bucket.timer);
+      bucket.timer = null;
+    }
+
+    if (bucket.inflight > 0) {
+      await new Promise<void>((resolve) => {
+        bucket.waiters.push(resolve);
+      });
+    }
+
+    captions.push(...bucket.captions);
+    urls.push(...bucket.urls);
+    photoBatchBuckets.delete(key);
+  }
+
+  return { captions, urls };
+}
+
+async function executeAdminTurn(params: {
+  profile?: TelegramBotProfile;
+  chatId: number;
+  userId?: number;
+  replyToMessageId?: number;
+  promptText: string;
+  locale: 'ar' | 'fr' | 'en';
+}): Promise<{ handled: boolean; reason?: string }> {
+  const profile = params.profile || getDefaultBotProfile();
+  const botKey = profile.botKey || 'default';
+  const token = profile.botToken || getTelegramBotToken() || undefined;
+  const isPublisherOnly = profile.agentMode === 'publisher_only';
+
+  return enqueueChatTurn(params.chatId, botKey, async () => {
+    try {
+      const session = getTelegramSession(params.chatId, botKey);
+      const userMsg: ModelMessage = { role: 'user', content: params.promptText };
+      const nextMessages: ModelMessage[] = [...session.history, userMsg];
+
+      const noteParts: string[] = [];
+      if (session.history.length === 0) {
+        noteParts.push(
+          'First turn of session: true (greet Boss Amine warmly by name "البوس أمين" / "Boss Amine" and ask how he is doing today)'
+        );
+      }
+      if (session.uploadedPhotos.length > 0) {
+        noteParts.push(
+          `Staged uploaded media URLs (${session.uploadedPhotos.length}) waiting for Boss Amine's description/caption before publishing: ${session.uploadedPhotos.join(', ')}`
+        );
+      }
+      if (!isPublisherOnly && session.lastItem) {
+        noteParts.push(
+          `Last created/focused item in memory: ${session.lastItem.kind} "${session.lastItem.title}" (id: ${session.lastItem.id}, slug: ${session.lastItem.slug})`
+        );
+      }
+
+      const isTest = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+      if (!isTest && session.voiceOnly && isActionExecutionPrompt(params.promptText)) {
+        await sendQuickVoiceAck(params.chatId, params.locale, params.replyToMessageId, token);
+      }
+
+      const actor = `telegram:${botKey}:${params.userId ?? params.chatId}`;
+      const llmCandidates =
+        Array.isArray(ADMIN_VOICE_LLM_FALLBACKS) && ADMIN_VOICE_LLM_FALLBACKS.length > 0
+          ? ADMIN_VOICE_LLM_FALLBACKS
+          : (['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite'] as const);
+
+      let result:
+        | Awaited<ReturnType<ReturnType<typeof createAdminVoiceAgent>['generate']>>
+        | Awaited<ReturnType<ReturnType<typeof createPublisherOnlyAgent>['generate']>>
+        | null = null;
+      let lastLlmErr: unknown = null;
+
+      for (let idx = 0; idx < llmCandidates.length; idx++) {
+        const modelId = llmCandidates[idx];
+        const t0 = Date.now();
+        try {
+          if (isPublisherOnly) {
+            const agent = createPublisherOnlyAgent({
+              defaultActor: actor,
+              modelId,
+              defaultWorkspaceId: profile.defaultWorkspaceId,
+              workspaceLabel: profile.workspaceLabel,
+              botKey,
+              cloudinaryFolder: profile.cloudinaryFolder
+            });
+            result = await agent.generate({
+              messages: nextMessages,
+              options: {
+                locale: params.locale,
+                actor,
+                chatId: params.chatId,
+                sessionNote: noteParts.join(' | ') || undefined,
+                defaultWorkspaceId: profile.defaultWorkspaceId,
+                workspaceLabel: profile.workspaceLabel
+              }
+            });
+          } else {
+            const agent =
+              idx === 0
+                ? createAdminVoiceAgent({ defaultActor: actor })
+                : createAdminVoiceAgent({ defaultActor: actor, modelId });
+
+            result = await agent.generate({
+              messages: nextMessages,
+              options: {
+                locale: params.locale,
+                actor,
+                chatId: params.chatId,
+                sessionNote: noteParts.join(' | ') || undefined
+              }
+            });
+          }
+
+          const totalUsage = (
+            result as { totalUsage?: { inputTokens?: number; outputTokens?: number } }
+          ).totalUsage;
+          recordAiUsage({
+            service: 'llm',
+            provider: 'gemini',
+            model: modelId,
+            status: 'ok',
+            inputTokens: totalUsage?.inputTokens,
+            outputTokens: totalUsage?.outputTokens,
+            latencyMs: Date.now() - t0
+          });
+          break;
+        } catch (llmErr) {
+          lastLlmErr = llmErr;
+          const errStr = llmErr instanceof Error ? llmErr.message : String(llmErr);
+          const status = /429|quota/i.test(errStr) ? 'rate_limited' : 'error';
+          recordAiUsage({
+            service: 'llm',
+            provider: 'gemini',
+            model: modelId,
+            status,
+            latencyMs: Date.now() - t0
+          });
+          console.warn(`[telegram] LLM ${modelId} failed (${errStr.slice(0, 120)}), trying fallback...`);
+        }
+      }
+
+      if (!result) {
+        throw lastLlmErr || new Error('All LLM models failed');
+      }
+
+      const rawReply = (result.text || '').trim() || 'تم تنفيذ الطلب.';
+      const telegramText = formatReplyForTelegram(rawReply);
+
+      let updatedPhotos = session.uploadedPhotos;
+      let updatedLastItem: FocusedListingSummary | null = session.lastItem;
+      const previewLinkLines: string[] = [];
+      const previewButtons: Array<Array<{ text: string; url: string }>> = [];
+      const resultPhotoUrls: string[] = [];
+      let requestedUsageTab: UsageTab | null = null;
+
+      // Update persistent memory based on executed tool outputs
+      for (const step of result.steps || []) {
+        for (const tr of step.toolResults || []) {
+          const output = tr.output as Record<string, unknown> | undefined;
+          if (!output || output.ok !== true) continue;
+
+          if (tr.toolName === 'showUsageDashboard' && output.showUsageMenu === true) {
+            requestedUsageTab = (output.tab as UsageTab) || 'overview';
+          } else if (tr.toolName === 'createAdminListing' || tr.toolName === 'updateAdminListing') {
+            if (tr.toolName === 'createAdminListing') {
+              updatedPhotos = [];
+            } else if (updatedPhotos.length > 0 && Array.isArray(output.imageUrls)) {
+              const attached = new Set((output.imageUrls as unknown[]).map(String));
+              if (updatedPhotos.some((u) => attached.has(u))) {
+                updatedPhotos = [];
+              }
+            }
+            updatedLastItem = {
+              kind: output.kind as AdminCreatableKind,
+              id: String(output.id || ''),
+              slug: String(output.slug || ''),
+              title: String(output.title || '')
+            };
+            if (Array.isArray(output.imageUrls)) {
+              for (const u of output.imageUrls) {
+                if (typeof u === 'string' && /^https?:\/\//i.test(u)) resultPhotoUrls.push(u);
+              }
+            }
+            const pubLink = output.publicPreviewUrl || output.publicUrl;
+            const admLink = output.adminPreviewUrl || output.adminUrl;
+            if (pubLink) previewLinkLines.push(`معاينة العرض: ${String(pubLink)}`);
+            if (admLink) previewLinkLines.push(`تعديل في الإدارة: ${String(admLink)}`);
+            const btnRow: Array<{ text: string; url: string }> = [];
+            if (typeof pubLink === 'string' && /^https:\/\//i.test(pubLink)) {
+              btnRow.push({ text: 'معاينة الصفحة الحية', url: pubLink });
+            }
+            if (typeof admLink === 'string' && /^https:\/\//i.test(admLink)) {
+              btnRow.push({ text: 'تعديل في الإدارة', url: admLink });
+            }
+            if (btnRow.length > 0) previewButtons.push(btnRow);
+          } else if (tr.toolName === 'searchWebImages' || tr.toolName === 'generateAiImages') {
+            if (Array.isArray(output.imageUrls)) {
+              const urls = (output.imageUrls as unknown[]).filter(
+                (u): u is string => typeof u === 'string' && /^https?:\/\//i.test(u)
+              );
+              resultPhotoUrls.push(...urls);
+              updatedPhotos = Array.from(new Set([...updatedPhotos, ...urls]));
+            }
+          } else if (tr.toolName === 'getListingDetails') {
+            updatedLastItem = {
+              kind: output.kind as AdminCreatableKind,
+              id: String(output.id || ''),
+              slug: String(output.slug || ''),
+              title: String(output.titleLocalized || '')
+            };
+          } else if (tr.toolName === 'deleteAdminListing') {
+            if (updatedLastItem && updatedLastItem.id === String(output.id || '')) {
+              updatedLastItem = null;
+            }
+          } else if (tr.toolName === 'addPhotosToListing') {
+            updatedPhotos = [];
+            if (Array.isArray(output.imageUrls)) {
+              for (const u of output.imageUrls) {
+                if (typeof u === 'string' && /^https?:\/\//i.test(u)) resultPhotoUrls.push(u);
+              }
+            }
+          } else if (
+            tr.toolName === 'publishToFacebookGroups' ||
+            tr.toolName === 'publishToSocialMedia' ||
+            tr.toolName === 'startPublisherAutoComments' ||
+            tr.toolName === 'waitForPublisherResult' ||
+            tr.toolName === 'addOrImportFacebookGroups' ||
+            tr.toolName === 'browserScreenshot' ||
+            tr.toolName === 'browserInspectAndAct' ||
+            tr.toolName === 'browserTabsAndNavigate' ||
+            tr.toolName === 'manageFbliveWorkspaceAndCampaign' ||
+            tr.toolName === 'fbliveMarketplaceControl' ||
+            tr.toolName === 'fbliveGoogleFlowAndMontage' ||
+            tr.toolName === 'fbliveWhatsAppControl' ||
+            tr.toolName === 'fbliveMobileDeviceControl' ||
+            tr.toolName === 'fbliveRawApi'
+          ) {
+            if (
+              tr.toolName === 'publishToFacebookGroups' ||
+              tr.toolName === 'publishToSocialMedia'
+            ) {
+              updatedPhotos = [];
+            }
+            const shot = output.proofScreenshotUrl || output.screenshotUrl;
+            if (typeof shot === 'string' && /^https?:\/\//i.test(shot)) {
+              resultPhotoUrls.push(shot);
+            }
+            if (Array.isArray(output.proofUrls)) {
+              for (const u of output.proofUrls) {
+                if (typeof u === 'string' && /^https?:\/\//i.test(u)) {
+                  previewLinkLines.push(`رابط الدليل: ${u}`);
+                  if (/^https:\/\//i.test(u) && previewButtons.length < 3) {
+                    previewButtons.push([{ text: 'معاينة المنشور / الدليل', url: u }]);
+                  }
+                }
+              }
+            }
+            if (
+              typeof output.url === 'string' &&
+              /^https?:\/\//i.test(output.url) &&
+              !/about:blank/i.test(output.url)
+            ) {
+              previewLinkLines.push(`صفحة المتصفح: ${output.url}`);
+              if (/^https:\/\//i.test(output.url) && previewButtons.length === 0) {
+                previewButtons.push([{ text: 'فتح الصفحة', url: output.url }]);
+              }
+            }
+          }
+        }
+      }
+
+      // Also extract any direct URLs the LLM accidentally wrote in rawReply so they are sent
+      // purely as direct clickable links/buttons and NEVER read aloud by TTS.
+      const seenDirectLinks = new Set(
+        previewLinkLines.flatMap((line) => line.match(/https?:\/\/[^\s)\]]+/gi) || [])
+      );
+      const replyUrls = rawReply.match(/https?:\/\/[^\s)\]]+/gi) || [];
+      for (const rawUrl of replyUrls) {
+        const cleanUrl = rawUrl.replace(/[.,!?،]+$/, '');
+        if (!seenDirectLinks.has(cleanUrl)) {
+          seenDirectLinks.add(cleanUrl);
+          previewLinkLines.push(cleanUrl);
+          if (/^https:\/\//i.test(cleanUrl) && previewButtons.length === 0) {
+            previewButtons.push([{ text: 'فتح الرابط المباشر', url: cleanUrl }]);
+          }
+        }
+      }
+
+      const uniqueLinkLines = Array.from(new Set(previewLinkLines));
+      const uniquePreviewPhotos = Array.from(new Set(resultPhotoUrls)).slice(0, 4);
+      const previewReplyMarkup =
+        previewButtons.length > 0 ? { inline_keyboard: previewButtons.slice(-2) } : undefined;
+
+      const assistantMsg: ModelMessage = { role: 'assistant', content: rawReply };
+      saveTelegramSession(
+        params.chatId,
+        {
+          history: [...nextMessages, assistantMsg],
+          uploadedPhotos: updatedPhotos,
+          lastItem: updatedLastItem
+        },
+        botKey
+      );
+      await Promise.all([
+        flushTelegramSessionToDb(params.chatId, botKey),
+        flushAiUsageToDb()
+      ]);
+
+      if (session.voiceOnly) {
+        await callTelegramApi(
+          'sendChatAction',
+          {
+            chat_id: params.chatId,
+            action: 'record_voice'
+          },
+          token
+        ).catch(() => {});
+
+        const replyLocale = detectLanguageFromText(rawReply);
+        try {
+          const { buffer, mimeType } = await synthesizeSpeechWithGemini({
+            text: rawReply,
+            locale: replyLocale
+          });
+          await sendTelegramAudio(params.chatId, buffer, mimeType, params.replyToMessageId, token);
+          console.log(
+            `[telegram:${botKey}] tx chat=${params.chatId} mode=voiceOnly mime=${mimeType} bytes=${buffer.length} locale=${replyLocale}`
+          );
+          if (uniquePreviewPhotos.length > 0) {
+            await sendTelegramPhotoPreview(
+              params.chatId,
+              uniquePreviewPhotos,
+              updatedLastItem?.title
+                ? `معاينة الصور المحدثة: ${updatedLastItem.title}`
+                : 'معاينة الصور التي تم جلبها/إعدادها',
+              params.replyToMessageId,
+              token
+            );
+          }
+          if (uniqueLinkLines.length > 0) {
+            await sendTelegramText(
+              params.chatId,
+              uniqueLinkLines.join('\n'),
+              params.replyToMessageId,
+              previewReplyMarkup,
+              token
+            );
+          }
+          if (requestedUsageTab) {
+            const report = await buildUsageReportText(requestedUsageTab);
+            await sendTelegramText(
+              params.chatId,
+              report,
+              params.replyToMessageId,
+              getUsageInlineKeyboard(),
+              token
+            );
+          }
+        } catch (ttsErr) {
+          console.warn('[telegram] TTS fallback to text:', ttsErr);
+          if (uniquePreviewPhotos.length > 0) {
+            await sendTelegramPhotoPreview(
+              params.chatId,
+              uniquePreviewPhotos,
+              undefined,
+              params.replyToMessageId,
+              token
+            );
+          }
+          const fallbackMsg =
+            uniqueLinkLines.length > 0
+              ? `${telegramText}\n\n${uniqueLinkLines.join('\n')}`
+              : telegramText;
+          await sendTelegramText(params.chatId, fallbackMsg, params.replyToMessageId, previewReplyMarkup, token);
+          if (requestedUsageTab) {
+            const report = await buildUsageReportText(requestedUsageTab);
+            await sendTelegramText(
+              params.chatId,
+              report,
+              params.replyToMessageId,
+              getUsageInlineKeyboard(),
+              token
+            );
+          }
+        }
+      } else {
+        const msg =
+          uniqueLinkLines.length > 0
+            ? `${telegramText}\n\n${uniqueLinkLines.join('\n')}`
+            : telegramText;
+        if (uniquePreviewPhotos.length > 0) {
+          await sendTelegramPhotoPreview(
+            params.chatId,
+            uniquePreviewPhotos,
+            undefined,
+            params.replyToMessageId,
+            token
+          );
+        }
+        await sendTelegramText(
+          params.chatId,
+          msg,
+          params.replyToMessageId,
+          requestedUsageTab ? getUsageInlineKeyboard() : previewReplyMarkup,
+          token
+        );
+        console.log(`[telegram:${botKey}] tx chat=${params.chatId} mode=textOnly`);
+      }
+
+      return { handled: true };
+    } catch (err) {
+      console.error(`[telegram:${botKey}] agent execution error:`, err);
+      await sendTelegramText(
+        params.chatId,
+        'حدث خطأ أثناء تنفيذ الأمر، يرجى المحاولة لاحقاً.',
+        params.replyToMessageId,
+        undefined,
+        token
+      );
+      return { handled: false, reason: 'agent_error' };
+    }
+  });
+}
+
+async function flushPhotoBucket(bucketKey: string): Promise<void> {
+  const bucket = photoBatchBuckets.get(bucketKey);
+  if (!bucket || bucket.inflight > 0) return;
+
+  photoBatchBuckets.delete(bucketKey);
+  if (bucket.urls.length === 0) return;
+
+  const botKey = bucket.profile.botKey || 'default';
+  const captionText = bucket.captions.join('\n').trim();
+  const session = getTelegramSession(bucket.chatId, botKey);
+  const allPhotos = session.uploadedPhotos;
+  const locale = captionText ? detectLanguageFromText(captionText) : 'ar';
+
+  const promptText = captionText
+    ? `${captionText}\n[Uploaded ${bucket.urls.length} photo(s) now; total staged photos (${allPhotos.length}): ${allPhotos.join(', ')}]`
+    : `تم إرسال ${bucket.urls.length} صور جديدة بدون وصف أو كابشن بعد (DO NOT publish or create a listing yet — confirm receipt and ask Boss Amine warmly for the description/caption and destination!).\n[Uploaded ${bucket.urls.length} photo(s) now; total staged photos (${allPhotos.length}): ${allPhotos.join(', ')}]`;
+
+  await executeAdminTurn({
+    profile: bucket.profile,
+    chatId: bucket.chatId,
+    userId: bucket.userId,
+    replyToMessageId: bucket.firstMessageId,
+    promptText,
+    locale
+  });
+}
+
+export async function handleTelegramUpdate(
+  update: TelegramUpdate,
+  profileArg?: TelegramBotProfile
+): Promise<{ handled: boolean; reason?: string }> {
+  const profile = profileArg || getDefaultBotProfile();
+  const botKey = profile.botKey || 'default';
+  const token = profile.botToken || getTelegramBotToken() || undefined;
+  const cloudinaryImageFolder = profile.cloudinaryFolder || 'ghaexplore/telegram';
+  const cloudinaryVideoFolder = `${cloudinaryImageFolder}-videos`;
+
+  if (isServerlessWebhookRuntime() && !trackUpdateIdOnce(update.update_id, botKey)) {
+    return { handled: true, reason: 'duplicate_update_ignored' };
+  }
+
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const chatId = cq.message?.chat.id;
+    const userId = cq.from?.id;
+
+    if (!chatId || !isTelegramAdminAuthorized(chatId, userId)) {
+      await callTelegramApi(
+        'answerCallbackQuery',
+        {
+          callback_query_id: cq.id,
+          text: 'غير مصرح لك بهذا الإجراء.',
+          show_alert: true
+        },
+        token
+      ).catch(() => {});
+      return { handled: false, reason: 'unauthorized_callback' };
+    }
+
+    await hydrateAiUsageFromDb();
+
+    const data = (cq.data || '').trim();
+    if (data.startsWith('usage:')) {
+      const tabRaw = data.slice('usage:'.length);
+      const validTabs: UsageTab[] = ['overview', 'models', 'tts', 'services', 'live_check'];
+      const tab: UsageTab = validTabs.includes(tabRaw as UsageTab)
+        ? (tabRaw as UsageTab)
+        : 'overview';
+
+      await callTelegramApi(
+        'answerCallbackQuery',
+        {
+          callback_query_id: cq.id,
+          text: tab === 'live_check' ? 'جار فحص الحصة الحية...' : 'تم التحديث'
+        },
+        token
+      ).catch(() => {});
+
+      const report = await buildUsageReportText(tab);
+      if (cq.message?.message_id) {
+        await callTelegramApi(
+          'editMessageText',
+          {
+            chat_id: chatId,
+            message_id: cq.message.message_id,
+            text: report.slice(0, 4000),
+            reply_markup: getUsageInlineKeyboard()
+          },
+          token
+        ).catch(async (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/message is not modified/i.test(msg)) {
+            await sendTelegramText(chatId, report, undefined, getUsageInlineKeyboard(), token);
+          }
+        });
+      } else {
+        await sendTelegramText(chatId, report, undefined, getUsageInlineKeyboard(), token);
+      }
+      await flushAiUsageToDb();
+      return { handled: true, reason: `usage_tab:${tab}` };
+    }
+
+    await callTelegramApi('answerCallbackQuery', { callback_query_id: cq.id }, token).catch(() => {});
+    return { handled: true, reason: 'callback_noop' };
+  }
+
+  const message = update.message;
+  if (!message || message.from?.is_bot) {
+    return { handled: false, reason: 'no_user_message' };
+  }
+
+  const chatId = message.chat.id;
+  const userId = message.from?.id;
+  const rawText = (message.text || '').trim();
+
+  if (rawText === '/myid' || rawText === '/id') {
+    await sendTelegramText(
+      chatId,
+      `معرف محادثتك على تيليغرام (Chat ID): ${chatId}\nأضفه إلى المتغير TELEGRAM_ADMIN_CHAT_ID لتفعيل صلاحيات إدارة الموقع.`,
+      message.message_id,
+      undefined,
+      token
+    );
+    return { handled: true, reason: 'myid' };
+  }
+
+  if (!isTelegramAdminAuthorized(chatId, userId)) {
+    await sendTelegramText(
+      chatId,
+      `غير مصرح لك بالوصول لهذا الوكيل.\nمعرفك هو: ${chatId}\nإذا كنت مدير المنصة، أضف TELEGRAM_ADMIN_CHAT_ID=${chatId} في إعدادات Vercel أو .env.local.`,
+      message.message_id,
+      undefined,
+      token
+    );
+    return { handled: false, reason: 'unauthorized' };
+  }
+
+  await Promise.all([hydrateTelegramSessionFromDb(chatId, botKey), hydrateAiUsageFromDb()]);
+
+  if (rawText === '/start' || rawText === '/menu') {
+    const startMsg =
+      profile.welcomeText ||
+      (profile.agentMode === 'publisher_only'
+        ? `أهلاً البوس أمين، وش راك؟\nأنا وكيلة النشر الخاصة بمشروع ${profile.workspaceLabel || 'abride'} فقط (مجموعات فيسبوك، تيك توك، إنستغرام، والتعليقات التلقائية). أرسل لي صورك أو فيديوهاتك أو أوامرك بالصوت أو النص وسأنفذها فوراً (/usage لتحليل الاستهلاك، /voice للتبديل، /reset لجلسة جديدة).`
+        : 'أهلاً البوس أمين، وش راك؟\nأنا مساعدتك في إدارة منصة GHAEXPLORE والنشر. أسمع صوتك بالدارجة أو العربية أو الفرنسية وأنفذ طلباتك بالصوت (/usage لتحليل الاستهلاك، /voice للتبديل، /reset لجلسة جديدة).');
+    await sendTelegramText(
+      chatId,
+      startMsg,
+      message.message_id,
+      getUsageInlineKeyboard(),
+      token
+    );
+    return { handled: true, reason: 'start' };
+  }
+
+  if (rawText === '/usage' || rawText === '/stats' || rawText === '/quota') {
+    const report = await buildUsageReportText('overview');
+    await sendTelegramText(chatId, report, message.message_id, getUsageInlineKeyboard(), token);
+    await flushAiUsageToDb();
+    return { handled: true, reason: 'usage_menu' };
+  }
+
+  if (rawText === '/reset' || rawText === '/clear') {
+    await consumeActivePhotoBucketsForChat(chatId, botKey);
+    resetTelegramSession(chatId, botKey);
+    await flushTelegramSessionToDb(chatId, botKey);
+    await sendTelegramText(
+      chatId,
+      'تم بدء محادثة جديدة ومسح السياق والوسائط المؤقتة.',
+      message.message_id,
+      undefined,
+      token
+    );
+    return { handled: true, reason: 'reset' };
+  }
+
+  if (rawText === '/voice') {
+    const current = getTelegramSession(chatId, botKey);
+    const nextVoiceOnly = !current.voiceOnly;
+    saveTelegramSession(chatId, { voiceOnly: nextVoiceOnly }, botKey);
+    await flushTelegramSessionToDb(chatId, botKey);
+    await sendTelegramText(
+      chatId,
+      nextVoiceOnly ? 'تم تفعيل الرد الصوتي فقط.' : 'تم التبديل إلى الرد النصي فقط.',
+      message.message_id,
+      undefined,
+      token
+    );
+    return { handled: true, reason: 'voice_toggle' };
+  }
+
+  const highestPhoto =
+    message.photo && message.photo.length > 0 ? message.photo[message.photo.length - 1] : null;
+  const imageDocument =
+    message.document && message.document.mime_type?.startsWith('image/') ? message.document : null;
+  const videoAttachment =
+    message.video ||
+    (message.document && message.document.mime_type?.startsWith('video/') ? message.document : null);
+  const voiceAttachment = message.voice || message.audio;
+
+  if ((highestPhoto || imageDocument) && !voiceAttachment && isServerlessWebhookRuntime()) {
+    void callTelegramApi('sendChatAction', { chat_id: chatId, action: 'typing' }, token).catch(() => {});
+    try {
+      const targetId = highestPhoto ? highestPhoto.file_id : imageDocument!.file_id;
+      const targetSize = highestPhoto ? highestPhoto.file_size : imageDocument!.file_size;
+      return await handleDistributedServerlessPhotoBatch({
+        profile,
+        chatId,
+        userId,
+        messageId: message.message_id,
+        mediaGroupId: message.media_group_id,
+        caption: message.caption,
+        uploadPhoto: async () => {
+          const { buffer } = await downloadTelegramFileById(targetId, targetSize, 'image/jpeg', token);
+          const uploaded = await uploadBufferToCloudinary(buffer, cloudinaryImageFolder);
+          recordAiUsage({
+            service: 'cloudinary',
+            provider: 'cloudinary',
+            model: 'image',
+            status: 'ok',
+            bytes: buffer.length
+          });
+          recordUploadedMediaHistory(
+            chatId,
+            [{ url: uploaded.url, kind: 'image', caption: message.caption?.trim() }],
+            botKey
+          );
+          return uploaded.url;
+        }
+      });
+    } catch (photoErr) {
+      console.error('[telegram] serverless photo batch upload error:', photoErr);
+      await sendTelegramText(
+        chatId,
+        'تعذر رفع إحدى الصور إلى Cloudinary حالياً، يرجى إعادة المحاولة.',
+        message.message_id,
+        undefined,
+        token
+      );
+      return { handled: false, reason: 'photo_error' };
+    }
+  } else if ((highestPhoto || imageDocument) && !voiceAttachment) {
+    const isAlbumOrBurst = Boolean(message.media_group_id) || !(message.caption || '').trim();
+    const bucketKey = message.media_group_id
+      ? `${botKey}:${chatId}:album:${message.media_group_id}`
+      : isAlbumOrBurst
+        ? `${botKey}:${chatId}:rapid-photos`
+        : null;
+
+    if (bucketKey) {
+      let bucket = photoBatchBuckets.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          profile,
+          chatId,
+          userId,
+          firstMessageId: message.message_id,
+          captions: [],
+          urls: [],
+          inflight: 0,
+          waiters: [],
+          timer: null
+        };
+        photoBatchBuckets.set(bucketKey, bucket);
+      }
+
+      if (bucket.timer) {
+        clearTimeout(bucket.timer);
+        bucket.timer = null;
+      }
+      if (message.caption?.trim()) {
+        bucket.captions.push(message.caption.trim());
+      }
+
+      bucket.inflight += 1;
+      void callTelegramApi('sendChatAction', { chat_id: chatId, action: 'typing' }, token).catch(() => {});
+
+      try {
+        const targetId = highestPhoto ? highestPhoto.file_id : imageDocument!.file_id;
+        const targetSize = highestPhoto ? highestPhoto.file_size : imageDocument!.file_size;
+        const { buffer } = await downloadTelegramFileById(targetId, targetSize, 'image/jpeg', token);
+        const uploaded = await uploadBufferToCloudinary(buffer, cloudinaryImageFolder);
+        recordAiUsage({
+          service: 'cloudinary',
+          provider: 'cloudinary',
+          model: 'image',
+          status: 'ok',
+          bytes: buffer.length
+        });
+
+        bucket.urls.push(uploaded.url);
+        recordUploadedMediaHistory(
+          chatId,
+          [{ url: uploaded.url, kind: 'image', caption: message.caption?.trim() }],
+          botKey
+        );
+        const session = getTelegramSession(chatId, botKey);
+        saveTelegramSession(
+          chatId,
+          {
+            uploadedPhotos: [...session.uploadedPhotos, uploaded.url]
+          },
+          botKey
+        );
+      } catch (photoErr) {
+        console.error('[telegram] photo batch upload error:', photoErr);
+      } finally {
+        bucket.inflight -= 1;
+        if (bucket.inflight === 0) {
+          const waiters = bucket.waiters.splice(0);
+          waiters.forEach((resolve) => resolve());
+          if (photoBatchBuckets.has(bucketKey)) {
+            bucket.timer = setTimeout(() => {
+              void flushPhotoBucket(bucketKey);
+            }, ALBUM_SETTLE_MS);
+          }
+        }
+      }
+
+      return { handled: true, reason: 'album_buffered' };
+    }
+  }
+
+  await callTelegramApi('sendChatAction', { chat_id: chatId, action: 'typing' }, token).catch(() => {});
+
+  const buffered = await consumeActivePhotoBucketsForChat(chatId, botKey);
+  let promptText = [message.text, message.caption, ...buffered.captions]
+    .map((part) => (part || '').trim())
+    .filter(Boolean)
+    .join('\n');
+
+  if (videoAttachment) {
+    try {
+      const { buffer, mimeType } = await downloadTelegramFileById(
+        videoAttachment.file_id,
+        videoAttachment.file_size,
+        videoAttachment.mime_type || 'video/mp4',
+        token
+      );
+      const [uploaded, videoSummary] = await Promise.all([
+        uploadMediaBufferToCloudinary(buffer, cloudinaryVideoFolder, 'video'),
+        describeVideoWithGemini({ videoBuffer: buffer, mimeType })
+      ]);
+      recordAiUsage({
+        service: 'cloudinary',
+        provider: 'cloudinary',
+        model: 'video',
+        status: 'ok',
+        bytes: buffer.length
+      });
+      recordUploadedMediaHistory(
+        chatId,
+        [{ url: uploaded.url, kind: 'video', caption: promptText || undefined }],
+        botKey
+      );
+      const session = getTelegramSession(chatId, botKey);
+      const updated = [...session.uploadedPhotos, uploaded.url];
+      saveTelegramSession(chatId, { uploadedPhotos: updated }, botKey);
+      const summaryLine = videoSummary ? `\n[Video visual & audio analysis: ${videoSummary}]` : '';
+      promptText = promptText
+        ? `${promptText}\n[Uploaded video URL ready: ${uploaded.url}]${summaryLine}`
+        : `بعثلك فيديو جديد بدون وصف أو كابشن بعد (DO NOT publish yet — confirm receipt, briefly mention what is in the video if clear, and ask Boss Amine for the description/caption before publishing!).${summaryLine}\n[Uploaded video URL ready: ${uploaded.url}]`;
+    } catch (videoErr) {
+      console.error('[telegram] video upload error:', videoErr);
+      await sendTelegramText(
+        chatId,
+        'تعذر رفع الفيديو (تأكد أنه أقل من 20 ميغا) أو أعد الإرسال.',
+        message.message_id,
+        undefined,
+        token
+      );
+      return { handled: false, reason: 'video_error' };
+    }
+  }
+
+  if ((highestPhoto || imageDocument) && !promptText.includes('res.cloudinary.com')) {
+    try {
+      const targetId = highestPhoto ? highestPhoto.file_id : imageDocument!.file_id;
+      const targetSize = highestPhoto ? highestPhoto.file_size : imageDocument!.file_size;
+      const { buffer } = await downloadTelegramFileById(targetId, targetSize, 'image/jpeg', token);
+      const uploaded = await uploadBufferToCloudinary(buffer, cloudinaryImageFolder);
+      recordAiUsage({
+        service: 'cloudinary',
+        provider: 'cloudinary',
+        model: 'image',
+        status: 'ok',
+        bytes: buffer.length
+      });
+      recordUploadedMediaHistory(
+        chatId,
+        [{ url: uploaded.url, kind: 'image', caption: promptText || undefined }],
+        botKey
+      );
+      const session = getTelegramSession(chatId, botKey);
+      const updated = [...session.uploadedPhotos, uploaded.url];
+      saveTelegramSession(chatId, { uploadedPhotos: updated }, botKey);
+      promptText = promptText
+        ? `${promptText}\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`
+        : `تم إرفاق صورة جديدة بدون وصف أو كابشن بعد (DO NOT publish yet — ask Boss Amine for the description/caption!).\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`;
+    } catch (photoErr) {
+      console.error('[telegram] single photo upload error:', photoErr);
+      await sendTelegramText(
+        chatId,
+        'تعذر رفع الصورة إلى Cloudinary حالياً، يرجى إعادة المحاولة.',
+        message.message_id,
+        undefined,
+        token
+      );
+      return { handled: false, reason: 'photo_error' };
+    }
+  }
+
+  if (voiceAttachment) {
+    try {
+      const fallbackMime = (voiceAttachment.mime_type || 'audio/ogg').split(';')[0].trim().toLowerCase();
+      const { buffer, mimeType } = await downloadTelegramFileById(
+        voiceAttachment.file_id,
+        voiceAttachment.file_size,
+        fallbackMime,
+        token
+      );
+      const transcript = await transcribeAudioWithGemini({
+        audioBuffer: buffer,
+        mimeType,
+        locale: 'auto'
+      });
+
+      if (!transcript) {
+        await sendTelegramText(
+          chatId,
+          'لم أتمكن من سماع كلام واضح في الرسالة الصوتية، يرجى إعادة الإرسال.',
+          message.message_id,
+          undefined,
+          token
+        );
+        return { handled: true, reason: 'empty_voice' };
+      }
+
+      promptText = promptText ? `${transcript}\n${promptText}` : transcript;
+    } catch (err) {
+      console.error('[telegram] voice transcription error:', err);
+      await sendTelegramText(
+        chatId,
+        'تعذر معالجة الرسالة الصوتية حالياً، حاول مرة أخرى أو أرسلها نصاً.',
+        message.message_id,
+        undefined,
+        token
+      );
+      return { handled: false, reason: 'voice_error' };
+    }
+  }
+
+  if (!promptText) {
+    return { handled: false, reason: 'empty_content' };
+  }
+
+  const locale = detectLanguageFromText(promptText);
+  return executeAdminTurn({
+    profile,
+    chatId,
+    userId,
+    replyToMessageId: message.message_id,
+    promptText,
+    locale
+  });
+}
+
+export interface ProactivePublisherCallbackPayload {
+  jobId?: string;
+  workspaceId?: string;
+  jobType?: 'groups' | 'social' | 'comments' | 'import' | string;
+  chatId?: number | string;
+  botKey?: string;
+  locale?: 'ar' | 'fr' | 'en';
+  runtimeStatus?: string;
+  summary?: {
+    posted?: number;
+    pendingApproval?: number;
+    skipped?: number;
+    remaining?: number;
+  };
+  newSocialPosts?: Array<{
+    platform?: string;
+    status?: string;
+    postUrl?: string | null;
+    note?: string;
+    timestamp?: string | null;
+  }>;
+  newGroupPosts?: Array<{
+    groupName?: string;
+    groupUrl?: string;
+    postUrl?: string;
+    status?: string;
+    message?: string;
+  }>;
+  proofUrls?: string[];
+  failureReasons?: string[];
+  screenshotBase64?: string | null;
+}
+
+/**
+ * Proactively sends a voice update, Cloudinary screenshot proof, and clickable post links
+ * back to Boss Amine on Telegram as soon as a long-running background Publisher job finishes.
+ */
+export async function handleProactivePublisherCallback(
+  payload: ProactivePublisherCallbackPayload
+): Promise<{ ok: boolean; skipped?: string; sentTo?: number }> {
+  const jobId = String(payload.jobId || '').trim();
+  if (jobId && (await isPublisherJobAcked(jobId))) {
+    return { ok: true, skipped: 'already_reported' };
+  }
+
+  const botKey = String(payload.botKey || 'default').trim() || 'default';
+  const token =
+    botKey === 'abride_publisher'
+      ? getPublisherTelegramBotToken() || undefined
+      : getTelegramBotToken() || undefined;
+  if (!token) {
+    return { ok: false, skipped: 'bot_token_missing' };
+  }
+
+  let targetChatId = Number(payload.chatId);
+  if (!Number.isFinite(targetChatId) || targetChatId <= 0) {
+    const firstAllowed = Array.from(getAllowedTelegramAdminIds())[0];
+    targetChatId = firstAllowed ? Number(firstAllowed) : NaN;
+  }
+  if (!Number.isFinite(targetChatId) || !isTelegramAdminAuthorized(targetChatId)) {
+    return { ok: false, skipped: 'unauthorized_chat' };
+  }
+
+  if (jobId) {
+    await markPublisherJobAcked(jobId);
+  }
+
+  const locale: 'ar' | 'fr' | 'en' =
+    payload.locale === 'fr' || payload.locale === 'en' ? payload.locale : 'ar';
+  const wsLabel = payload.workspaceId === 'default' ? 'abride' : payload.workspaceId || 'Publisher';
+  const jobType = String(payload.jobType || 'groups');
+  const failures = (payload.failureReasons || []).filter(Boolean);
+  const socialPosts = payload.newSocialPosts || [];
+  const groupPosts = payload.newGroupPosts || [];
+  const postedCount = Number(payload.summary?.posted || 0);
+  const pendingCount = Number(payload.summary?.pendingApproval || 0);
+  const skippedCount = Number(payload.summary?.skipped || 0);
+
+  let spokenSummary = '';
+  if (jobType === 'social') {
+    const okPlatforms = socialPosts
+      .filter((s) => s.status === 'published' || s.status === 'dry_run')
+      .map((s) => s.platform)
+      .filter(Boolean);
+    const badPlatforms = socialPosts.filter((s) => s.status === 'failed' || s.status === 'error');
+    if (failures.length === 0 && okPlatforms.length > 0) {
+      spokenSummary =
+        locale === 'fr'
+          ? `Boss Amine, la publication ${wsLabel} est terminée avec succès sur ${okPlatforms.join(', ')}. Vous trouverez la capture et le lien juste en dessous.`
+          : locale === 'en'
+            ? `Boss Amine, publishing on ${wsLabel} finished cleanly on ${okPlatforms.join(', ')}. Screenshot and link proof are attached right below.`
+            : `البوس أمين، كملت مهمة النشر في ${wsLabel} على ${okPlatforms.join(' و')} بنجاح، وهاي لقطة الشاشة والرابط لتحت كدليل.`;
+    } else if (badPlatforms.length > 0 || failures.length > 0) {
+      const reason = failures[0] || badPlatforms[0]?.note || 'فشل التنفيذ';
+      spokenSummary =
+        locale === 'fr'
+          ? `Boss Amine, la tâche ${wsLabel} s'est terminée avec un blocage : ${reason}. La capture d'écran est juste en dessous.`
+          : locale === 'en'
+            ? `Boss Amine, the ${wsLabel} task ended with an issue: ${reason}. The screenshot is right below.`
+            : `البوس أمين، مهمة النشر في ${wsLabel} وقفت بسبب مشكلة: ${reason}. راني بعثتلك لقطة الشاشة لتحت باش تشوف الحالة.`;
+    } else {
+      spokenSummary = `البوس أمين، كملت عملية النشر في ${wsLabel} وتقدر تشوف التفاصيل والرابط لتحت.`;
+    }
+  } else if (jobType === 'groups') {
+    const totalDone = postedCount + pendingCount || groupPosts.length;
+    if (totalDone > 0 && failures.length === 0) {
+      spokenSummary =
+        locale === 'fr'
+          ? `Boss Amine, la campagne Facebook pour ${wsLabel} est terminée : ${postedCount} publiés et ${pendingCount} en attente d'approbation. Les liens et la capture sont en dessous.`
+          : locale === 'en'
+            ? `Boss Amine, the ${wsLabel} Facebook campaign finished: ${postedCount} posted and ${pendingCount} pending admin approval. Proof links and screenshot are below.`
+            : `البوس أمين، كملت حملة فيسبوك في ${wsLabel}: تم النشر في ${postedCount} مجموعة و${pendingCount} بانتظار موافقة الأدمن، وهاي الروابط ولقطة الشاشة لتحت كدليل.`;
+    } else {
+      spokenSummary =
+        locale === 'fr'
+          ? `Boss Amine, la campagne ${wsLabel} est terminée (${postedCount} publiés, ${skippedCount} ignorés).`
+          : locale === 'en'
+            ? `Boss Amine, the ${wsLabel} campaign finished (${postedCount} posted, ${skippedCount} skipped).`
+            : `البوس أمين، كملت حملة ${wsLabel}: تنشر في ${postedCount} وتخطى ${skippedCount}${failures[0] ? `، السبب: ${failures[0]}` : ''}. التفاصيل لتحت.`;
+    }
+  } else {
+    spokenSummary =
+      failures.length > 0
+        ? `البوس أمين، المهمة في ${wsLabel} كملت مع ملاحظة: ${failures[0]}. لقطة الشاشة راهي لتحت.`
+        : `البوس أمين، كملت المهمة في ${wsLabel} بنجاح، وتقدر تشوف التفاصيل لتحت.`;
+  }
+
+  let screenshotUrl: string | undefined;
+  if (payload.screenshotBase64) {
+    try {
+      const cleanB64 = payload.screenshotBase64.replace(/^data:[^;]+;base64,/, '');
+      if (cleanB64) {
+        const folder = botKey === 'abride_publisher' ? 'abride/telegram' : 'ghaexplore/publisher-proofs';
+        const uploaded = await uploadBufferToCloudinary(Buffer.from(cleanB64, 'base64'), folder);
+        screenshotUrl = uploaded.url;
+      }
+    } catch (err) {
+      console.warn('[telegram/callback] screenshot upload warning:', err);
+    }
+  }
+
+  const proofLinks = Array.from(
+    new Set(
+      (payload.proofUrls || [])
+        .map((u) => String(u || '').trim())
+        .filter((u) => /^https?:\/\//i.test(u))
+    )
+  ).slice(0, 6);
+
+  await hydrateTelegramSessionFromDb(targetChatId, botKey);
+  const session = getTelegramSession(targetChatId, botKey);
+
+  try {
+    if (session.voiceOnly) {
+      const { buffer, mimeType } = await synthesizeSpeechWithGemini({
+        text: spokenSummary,
+        locale
+      });
+      await sendTelegramAudio(targetChatId, buffer, mimeType, undefined, token);
+    } else {
+      await sendTelegramText(targetChatId, spokenSummary, undefined, undefined, token);
+    }
+  } catch (ttsErr) {
+    console.warn('[telegram/callback] voice fallback to text:', ttsErr);
+    await sendTelegramText(targetChatId, spokenSummary, undefined, undefined, token);
+  }
+
+  if (screenshotUrl) {
+    await sendTelegramPhotoPreview(
+      targetChatId,
+      [screenshotUrl],
+      `لقطة إثبات إتمام المهمة (${wsLabel})`,
+      undefined,
+      token
+    );
+  }
+
+  if (proofLinks.length > 0) {
+    const firstHttps = proofLinks.find((u) => /^https:\/\//i.test(u));
+    const replyMarkup = firstHttps
+      ? { inline_keyboard: [[{ text: 'معاينة رابط الدليل', url: firstHttps }]] }
+      : undefined;
+    const textLines = proofLinks.map((u) => `رابط الدليل: ${u}`).join('\n');
+    await sendTelegramText(targetChatId, textLines, undefined, replyMarkup, token);
+  } else if (failures.length > 0 && !session.voiceOnly) {
+    await sendTelegramText(
+      targetChatId,
+      `تفاصيل: ${failures.join(' | ')}`,
+      undefined,
+      undefined,
+      token
+    );
+  }
+
+  saveTelegramSession(
+    targetChatId,
+    {
+      history: [
+        ...session.history,
+        {
+          role: 'assistant',
+          content: `${spokenSummary}${proofLinks.length ? `\nLinks: ${proofLinks.join(', ')}` : ''}`
+        }
+      ]
+    },
+    botKey
+  );
+  await flushTelegramSessionToDb(targetChatId, botKey);
+
+  return { ok: true, sentTo: targetChatId };
+}
