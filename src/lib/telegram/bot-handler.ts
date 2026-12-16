@@ -3,6 +3,7 @@ import type { ModelMessage } from 'ai';
 import { ADMIN_VOICE_LLM_FALLBACKS, createAdminVoiceAgent } from '@/lib/ai/admin-voice';
 import { createPublisherOnlyAgent } from '@/lib/ai/publisher-agent';
 import { isPublisherJobAcked, markPublisherJobAcked } from '@/lib/ai/publisher-client';
+import { redactSecrets, safeErrorMessage } from '@/lib/security/redact';
 import type { AdminCreatableKind, Json } from '@/types/shared';
 import {
   describeVideoWithGemini,
@@ -384,12 +385,19 @@ export function getAllowedTelegramAdminIds(): Set<string> {
   );
 }
 
-export function isTelegramAdminAuthorized(chatId: number, userId?: number): boolean {
+export function isTelegramAdminAuthorized(
+  chatId: number,
+  userId?: number,
+  chatType?: string
+): boolean {
+  if (chatType !== undefined && chatType !== 'private') {
+    return false;
+  }
   const allowed = getAllowedTelegramAdminIds();
   if (allowed.size === 0) return false;
-  if (allowed.has(String(chatId))) return true;
-  if (userId !== undefined && allowed.has(String(userId))) return true;
-  return false;
+  if (!allowed.has(String(chatId))) return false;
+  if (userId !== undefined && !allowed.has(String(userId))) return false;
+  return true;
 }
 
 export function detectLanguageFromText(text: string): 'ar' | 'fr' | 'en' {
@@ -461,7 +469,9 @@ export async function callTelegramApi<T = unknown>(
 
   const data = (await response.json()) as { ok: boolean; result?: T; description?: string };
   if (!response.ok || !data.ok) {
-    throw new Error(`Telegram ${method} failed: ${data.description || response.status}`);
+    throw new Error(
+      redactSecrets(`Telegram ${method} failed: ${data.description || response.status}`)
+    );
   }
   return data.result as T;
 }
@@ -524,7 +534,7 @@ async function sendTelegramPhotoPreview(
       tokenOverride
     );
   } catch (err) {
-    console.warn('[telegram] photo preview send warning:', err);
+    console.warn('[telegram] photo preview send warning:', safeErrorMessage(err));
   }
 }
 
@@ -574,7 +584,7 @@ async function sendQuickVoiceAck(
       await sendTelegramAudio(chatId, audio.buffer, audio.mimeType, replyToMessageId, tokenOverride);
     }
   } catch (err) {
-    console.warn('[telegram] quick voice ack skipped:', err);
+    console.warn('[telegram] quick voice ack skipped:', safeErrorMessage(err));
   }
 }
 
@@ -1035,7 +1045,7 @@ async function executeAdminTurn(params: {
             );
           }
         } catch (ttsErr) {
-          console.warn('[telegram] TTS fallback to text:', ttsErr);
+          console.warn('[telegram] TTS fallback to text:', safeErrorMessage(ttsErr));
           if (uniquePreviewPhotos.length > 0) {
             await sendTelegramPhotoPreview(
               params.chatId,
@@ -1087,7 +1097,7 @@ async function executeAdminTurn(params: {
 
       return { handled: true };
     } catch (err) {
-      console.error(`[telegram:${botKey}] agent execution error:`, err);
+      console.error(`[telegram:${botKey}] agent execution error:`, safeErrorMessage(err));
       await sendTelegramText(
         params.chatId,
         'حدث خطأ أثناء تنفيذ الأمر، يرجى المحاولة لاحقاً.',
@@ -1144,9 +1154,15 @@ export async function handleTelegramUpdate(
   if (update.callback_query) {
     const cq = update.callback_query;
     const chatId = cq.message?.chat.id;
+    const chatType = cq.message?.chat.type;
     const userId = cq.from?.id;
 
-    if (!chatId || !isTelegramAdminAuthorized(chatId, userId)) {
+    if (
+      !chatId ||
+      userId === undefined ||
+      chatType !== 'private' ||
+      !isTelegramAdminAuthorized(chatId, userId, chatType)
+    ) {
       await callTelegramApi(
         'answerCallbackQuery',
         {
@@ -1156,7 +1172,10 @@ export async function handleTelegramUpdate(
         },
         token
       ).catch(() => {});
-      return { handled: false, reason: 'unauthorized_callback' };
+      return {
+        handled: false,
+        reason: chatType !== 'private' ? 'non_private_chat_rejected' : 'unauthorized_callback'
+      };
     }
 
     await hydrateAiUsageFromDb();
@@ -1212,29 +1231,44 @@ export async function handleTelegramUpdate(
   }
 
   const chatId = message.chat.id;
+  const chatType = message.chat.type;
   const userId = message.from?.id;
   const rawText = (message.text || '').trim();
 
-  if (rawText === '/myid' || rawText === '/id') {
-    await sendTelegramText(
-      chatId,
-      `معرف محادثتك على تيليغرام (Chat ID): ${chatId}\nأضفه إلى المتغير TELEGRAM_ADMIN_CHAT_ID لتفعيل صلاحيات إدارة الموقع.`,
-      message.message_id,
-      undefined,
-      token
-    );
-    return { handled: true, reason: 'myid' };
+  if (chatType !== 'private') {
+    return { handled: false, reason: 'non_private_chat_rejected' };
   }
 
-  if (!isTelegramAdminAuthorized(chatId, userId)) {
+  if (userId === undefined || !isTelegramAdminAuthorized(chatId, userId, chatType)) {
+    if (rawText === '/myid' || rawText === '/id') {
+      await sendTelegramText(
+        chatId,
+        `معرف محادثتك على تيليغرام (Chat ID): ${chatId}`,
+        message.message_id,
+        undefined,
+        token
+      );
+      return { handled: true, reason: 'myid' };
+    }
     await sendTelegramText(
       chatId,
-      `غير مصرح لك بالوصول لهذا الوكيل.\nمعرفك هو: ${chatId}\nإذا كنت مدير المنصة، أضف TELEGRAM_ADMIN_CHAT_ID=${chatId} في إعدادات Vercel أو .env.local.`,
+      'غير مصرح لك بالوصول لهذا الوكيل.',
       message.message_id,
       undefined,
       token
     );
     return { handled: false, reason: 'unauthorized' };
+  }
+
+  if (rawText === '/myid' || rawText === '/id') {
+    await sendTelegramText(
+      chatId,
+      `معرف محادثتك على تيليغرام (Chat ID): ${chatId}`,
+      message.message_id,
+      undefined,
+      token
+    );
+    return { handled: true, reason: 'myid' };
   }
 
   await Promise.all([hydrateTelegramSessionFromDb(chatId, botKey), hydrateAiUsageFromDb()]);
@@ -1331,7 +1365,7 @@ export async function handleTelegramUpdate(
         }
       });
     } catch (photoErr) {
-      console.error('[telegram] serverless photo batch upload error:', photoErr);
+      console.error('[telegram] serverless photo batch upload error:', safeErrorMessage(photoErr));
       await sendTelegramText(
         chatId,
         'تعذر رفع إحدى الصور إلى Cloudinary حالياً، يرجى إعادة المحاولة.',
@@ -1405,7 +1439,7 @@ export async function handleTelegramUpdate(
           botKey
         );
       } catch (photoErr) {
-        console.error('[telegram] photo batch upload error:', photoErr);
+        console.error('[telegram] photo batch upload error:', safeErrorMessage(photoErr));
       } finally {
         bucket.inflight -= 1;
         if (bucket.inflight === 0) {
@@ -1463,7 +1497,7 @@ export async function handleTelegramUpdate(
         ? `${promptText}\n[Uploaded video URL ready: ${uploaded.url}]${summaryLine}`
         : `بعثلك فيديو جديد بدون وصف أو كابشن بعد (DO NOT publish yet — confirm receipt, briefly mention what is in the video if clear, and ask Boss Amine for the description/caption before publishing!).${summaryLine}\n[Uploaded video URL ready: ${uploaded.url}]`;
     } catch (videoErr) {
-      console.error('[telegram] video upload error:', videoErr);
+      console.error('[telegram] video upload error:', safeErrorMessage(videoErr));
       await sendTelegramText(
         chatId,
         'تعذر رفع الفيديو (تأكد أنه أقل من 20 ميغا) أو أعد الإرسال.',
@@ -1500,7 +1534,7 @@ export async function handleTelegramUpdate(
         ? `${promptText}\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`
         : `تم إرفاق صورة جديدة بدون وصف أو كابشن بعد (DO NOT publish yet — ask Boss Amine for the description/caption!).\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`;
     } catch (photoErr) {
-      console.error('[telegram] single photo upload error:', photoErr);
+      console.error('[telegram] single photo upload error:', safeErrorMessage(photoErr));
       await sendTelegramText(
         chatId,
         'تعذر رفع الصورة إلى Cloudinary حالياً، يرجى إعادة المحاولة.',
@@ -1540,7 +1574,7 @@ export async function handleTelegramUpdate(
 
       promptText = promptText ? `${transcript}\n${promptText}` : transcript;
     } catch (err) {
-      console.error('[telegram] voice transcription error:', err);
+      console.error('[telegram] voice transcription error:', safeErrorMessage(err));
       await sendTelegramText(
         chatId,
         'تعذر معالجة الرسالة الصوتية حالياً، حاول مرة أخرى أو أرسلها نصاً.',
@@ -1704,7 +1738,7 @@ export async function handleProactivePublisherCallback(
         screenshotUrl = uploaded.url;
       }
     } catch (err) {
-      console.warn('[telegram/callback] screenshot upload warning:', err);
+      console.warn('[telegram/callback] screenshot upload warning:', safeErrorMessage(err));
     }
   }
 
@@ -1730,7 +1764,7 @@ export async function handleProactivePublisherCallback(
       await sendTelegramText(targetChatId, spokenSummary, undefined, undefined, token);
     }
   } catch (ttsErr) {
-    console.warn('[telegram/callback] voice fallback to text:', ttsErr);
+    console.warn('[telegram/callback] voice fallback to text:', safeErrorMessage(ttsErr));
     await sendTelegramText(targetChatId, spokenSummary, undefined, undefined, token);
   }
 

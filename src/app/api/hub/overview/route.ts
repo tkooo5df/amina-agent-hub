@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireHubAuth } from '@/lib/auth/hub-auth';
 import { getHubOverviewSnapshot } from '@/lib/hub/dashboard-data';
+import { safeErrorMessage } from '@/lib/security/redact';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,9 +16,9 @@ export async function GET() {
     const data = await getHubOverviewSnapshot();
     return NextResponse.json({ ok: true, data });
   } catch (err) {
-    console.error('[hub/overview] error:', err);
+    console.error('[hub/overview] error:', safeErrorMessage(err));
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : 'Failed to load hub telemetry' },
+      { ok: false, error: safeErrorMessage(err) || 'Failed to load hub telemetry' },
       { status: 500 }
     );
   }

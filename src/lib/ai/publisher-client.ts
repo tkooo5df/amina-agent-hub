@@ -1,6 +1,7 @@
 import 'server-only';
 import { recordAiUsage } from '@/lib/ai/usage-tracker';
 import { uploadBufferToCloudinary } from '@/lib/cloudinary/server';
+import { safeErrorMessage } from '@/lib/security/redact';
 import { createAdminClient } from '@/lib/supabase/admin';
 import type { Json } from '@/types/shared';
 
@@ -483,7 +484,7 @@ async function publisherRequest<T>(
       status: 'error',
       latencyMs: Date.now() - t0
     });
-    const raw = err instanceof Error ? err.message : String(err);
+    const raw = safeErrorMessage(err);
     const offline = /ECONNREFUSED|fetch failed|TimeoutError|abort/i.test(raw);
     return {
       ok: false,
@@ -818,7 +819,7 @@ async function uploadBase64ScreenshotSafe(
     const uploaded = await uploadBufferToCloudinary(Buffer.from(clean, 'base64'), folder);
     return uploaded.url;
   } catch (err) {
-    console.warn('[publisher-client] screenshot Cloudinary upload skipped:', err);
+    console.warn('[publisher-client] screenshot Cloudinary upload skipped:', safeErrorMessage(err));
     return undefined;
   }
 }

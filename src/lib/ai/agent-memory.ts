@@ -20,6 +20,10 @@ import {
   getTelegramSession,
   type FocusedListingSummary
 } from '@/lib/telegram/session-store';
+import {
+  buildProjectAndSkillsPromptSection,
+  syncProjectProfilesWithWorkspaces
+} from '@/lib/ai/project-knowledge';
 import type { Json } from '@/types/shared';
 
 export type MemoryCategory =
@@ -531,6 +535,10 @@ export async function buildFullSystemKnowledgeContext(options: {
 
   const rawWorkspaces = workspacesRes.ok ? workspacesRes.data.workspaces || [] : [];
   const activeWsId = workspacesRes.ok ? workspacesRes.data.activeWorkspaceId || 'default' : '';
+  await syncProjectProfilesWithWorkspaces(rawWorkspaces).catch(() => []);
+  const projectAndSkillsSection = await buildProjectAndSkillsPromptSection({
+    activeWorkspaceId: activeWsId
+  }).catch(() => '');
 
   const workspaceStatuses = await Promise.all(
     rawWorkspaces.slice(0, 12).map(async (ws): Promise<WorkspaceKnowledgeSummary> => {
@@ -677,6 +685,9 @@ export async function buildFullSystemKnowledgeContext(options: {
       : 'Recent Uploaded Media: none'
   ];
 
+  if (projectAndSkillsSection) {
+    promptParts.push(`\n${projectAndSkillsSection}`);
+  }
   if (memLines.length > 0) {
     promptParts.push(`\n=== LONG-TERM PERSISTENT MEMORY (${memories.length} items) ===\n${memLines.join('\n')}`);
   }

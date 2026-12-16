@@ -1,9 +1,10 @@
 import 'server-only';
 import { getPublisherStatus, getPublisherWorkspaces, getPublisherDisplayConfig } from '@/lib/ai/publisher-client';
 import { fetchTourismHubOverview, getTourismSiteBaseUrl } from '@/lib/tourism/tourism-client';
-import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/admin-voice';
+import { ADMIN_VOICE_INSTRUCTIONS, ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/admin-voice';
 import {
   getStoredPublisherBotConfig,
+  PUBLISHER_AGENT_INSTRUCTIONS,
   toPublisherConnection,
   toSafePublisherBotConfig
 } from '@/lib/ai/publisher-agent';
@@ -24,6 +25,10 @@ import {
   hydrateWebCopilotSession,
   type WorkspaceKnowledgeSummary
 } from '@/lib/ai/agent-memory';
+import {
+  hydrateProjectKnowledge,
+  syncProjectProfilesWithWorkspaces
+} from '@/lib/ai/project-knowledge';
 
 export interface LiveProbeResult {
   id: string;
@@ -274,6 +279,9 @@ export async function getHubOverviewSnapshot() {
       : [];
   const activeMainWsId = mainWorkspacesRes.ok ? mainWorkspacesRes.data.activeWorkspaceId || '' : '';
 
+  await syncProjectProfilesWithWorkspaces(rawAllWs).catch(() => []);
+  const knowledgeStore = await hydrateProjectKnowledge();
+
   const allWorkspaces: WorkspaceKnowledgeSummary[] = await Promise.all(
     rawAllWs.slice(0, 12).map(async (ws) => {
       const st = await getPublisherStatus(ws.id).catch((e) => ({
@@ -424,6 +432,11 @@ export async function getHubOverviewSnapshot() {
     },
     allWorkspaces,
     memories,
+    coreInstructions: ADMIN_VOICE_INSTRUCTIONS,
+    publisherBotInstructions: PUBLISHER_AGENT_INSTRUCTIONS,
+    customGlobalInstructions: knowledgeStore.customGlobalInstructions,
+    projectProfiles: Object.values(knowledgeStore.projects),
+    skills: knowledgeStore.skills,
     copilotSession: {
       turns: copilotSession.turns,
       stagedMedia: copilotSession.stagedMedia,

@@ -1,5 +1,6 @@
 import 'server-only';
 import { v2 as cloudinary, type UploadApiResponse } from 'cloudinary';
+import { safeErrorMessage } from '@/lib/security/redact';
 
 // Configure Cloudinary with environment variables or fallback credentials
 cloudinary.config({
@@ -34,7 +35,7 @@ export async function uploadMediaBufferToCloudinary(
       },
       (error, result?: UploadApiResponse) => {
         if (error || !result) {
-          console.error('[Cloudinary Upload Stream Error]', error);
+          console.error('[Cloudinary Upload Stream Error]', safeErrorMessage(error));
           return reject(error || new Error('Upload to Cloudinary failed.'));
         }
         resolve({
@@ -188,8 +189,8 @@ export async function listRecentCloudinaryMedia(
     items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return { ok: true, items: items.slice(0, maxResults) };
   } catch (err: unknown) {
-    console.error('[Cloudinary List Error]', err);
-    return { ok: false, items: [], error: (err as Error).message || 'Failed to list Cloudinary media.' };
+    console.error('[Cloudinary List Error]', safeErrorMessage(err));
+    return { ok: false, items: [], error: safeErrorMessage(err) || 'Failed to list Cloudinary media.' };
   }
 }
 
@@ -206,8 +207,8 @@ export async function deleteFromCloudinary(urlOrId: string): Promise<{ ok: boole
     const res = await cloudinary.uploader.destroy(publicId);
     return { ok: res.result === 'ok' || res.result === 'not found', result: res.result };
   } catch (err: unknown) {
-    console.error('[Cloudinary Destroy Error]', err);
-    return { ok: false, error: (err as Error).message || 'Failed to delete from Cloudinary.' };
+    console.error('[Cloudinary Destroy Error]', safeErrorMessage(err));
+    return { ok: false, error: safeErrorMessage(err) || 'Failed to delete from Cloudinary.' };
   }
 }
 

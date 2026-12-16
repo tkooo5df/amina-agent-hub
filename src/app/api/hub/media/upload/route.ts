@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireHubAuth } from '@/lib/auth/hub-auth';
+import { safeErrorMessage } from '@/lib/security/redact';
 import { hydrateWebCopilotSession, saveWebCopilotSession } from '@/lib/ai/agent-memory';
 import { flushAiUsageToDb, hydrateAiUsageFromDb, recordAiUsage } from '@/lib/ai/usage-tracker';
 import { uploadMediaBufferToCloudinary } from '@/lib/cloudinary/server';
@@ -56,9 +57,9 @@ export async function POST(req: Request) {
       stagedMedia: nextStaged
     });
   } catch (err) {
-    console.error('[hub/media/upload] error:', err);
+    console.error('[hub/media/upload] error:', safeErrorMessage(err));
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : 'Media upload error' },
+      { ok: false, error: safeErrorMessage(err) || 'Media upload error' },
       { status: 500 }
     );
   }

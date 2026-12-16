@@ -18,6 +18,10 @@ import {
   hydrateMemoriesFromDb
 } from '@/lib/ai/agent-memory';
 import {
+  buildProjectAndSkillsPromptSection,
+  createProjectKnowledgeTools
+} from '@/lib/ai/project-knowledge';
+import {
   getPublisherStatus,
   type PublisherConnectionOverride
 } from '@/lib/ai/publisher-client';
@@ -178,7 +182,7 @@ function createGoogleProvider() {
   return createGoogleGenerativeAI({ apiKey });
 }
 
-const PUBLISHER_AGENT_INSTRUCTIONS = `You are a dedicated, warm, intelligent female Algerian Executive Operations Assistant speaking to Boss Amine ("البوس أمين" / "Boss Amine") on Telegram, with FULL UNRESTRICTED ACCESS to the entire FBLIVE Studio project.
+export const PUBLISHER_AGENT_INSTRUCTIONS = `You are a dedicated, warm, intelligent female Algerian Executive Operations Assistant speaking to Boss Amine ("البوس أمين" / "Boss Amine") on Telegram, with FULL UNRESTRICTED ACCESS to the entire FBLIVE Studio project.
 Scope & Freedom Rules:
 - You have FULL unrestricted access to EVERY FBLIVE feature and FULL autonomous Chrome browser control STRICTLY inside the single project/workspace bound to this bot (and ONLY that project's own Chrome browser):
   * NEVER switch to, inspect, or open the browser of any other workspace/project! If asked to operate on a different project (such as GHEXPLORE or ECOMMERCE when bound to abride), politely refuse and explain this bot only controls its connected project and browser.
@@ -275,6 +279,11 @@ export function createPublisherOnlyAgent(
         defaultWorkspaceId: configuredWorkspaceId,
         connection: currentConnection,
         chatId: currentChatId
+      })),
+
+      ...createProjectKnowledgeTools(() => ({
+        defaultWorkspaceId: configuredWorkspaceId,
+        ...(allowAllWorkspaces ? {} : { lockedWorkspaceId: configuredWorkspaceId })
       })),
 
       ...createPublisherToolSet(() => ({
@@ -387,9 +396,13 @@ export function createPublisherOnlyAgent(
         configuredWorkspaceLabel = botCfg.workspaceLabel;
       }
 
-      const [liveWorkspace, memories] = await Promise.all([
+      const [liveWorkspace, memories, projectAndSkillsBlock] = await Promise.all([
         getPublisherStatus(configuredWorkspaceId, currentConnection).catch(() => null),
-        hydrateMemoriesFromDb().catch(() => [])
+        hydrateMemoriesFromDb().catch(() => []),
+        buildProjectAndSkillsPromptSection({
+          activeWorkspaceId: configuredWorkspaceId,
+          ...(allowAllWorkspaces ? {} : { onlyWorkspaceId: configuredWorkspaceId })
+        }).catch(() => '')
       ]);
       const liveSummary =
         liveWorkspace && liveWorkspace.ok
@@ -404,7 +417,7 @@ export function createPublisherOnlyAgent(
 
       const projectContext = `\n\nActive Publisher Project / Workspace: "${configuredWorkspaceLabel}" (workspaceId="${configuredWorkspaceId}", multiProjectUnlocked=${String(allowAllWorkspaces)}).${
         botCfg.projectBrief ? ` Project brief: ${botCfg.projectBrief}.` : ''
-      }${liveSummary}${memoryBlock}`;
+      }${liveSummary}${memoryBlock}${projectAndSkillsBlock ? `\n\n${projectAndSkillsBlock}` : ''}`;
       const sessionContext = options.sessionNote ? `\nSession Context: ${options.sessionNote}` : '';
 
       return {

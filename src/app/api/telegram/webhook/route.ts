@@ -1,4 +1,6 @@
 import { after, NextResponse } from 'next/server';
+import { timingSafeEqualStr } from '@/lib/security/crypto';
+import { safeErrorMessage } from '@/lib/security/redact';
 import { handleTelegramUpdate, type TelegramUpdate } from '@/lib/telegram/bot-handler';
 
 export const runtime = 'nodejs';
@@ -15,12 +17,13 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
-  if (configuredSecret) {
-    const incomingSecret = req.headers.get('x-telegram-bot-api-secret-token');
-    if (incomingSecret !== configuredSecret) {
-      return NextResponse.json({ error: 'Unauthorized webhook' }, { status: 401 });
-    }
+  const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || '';
+  if (!configuredSecret) {
+    return NextResponse.json({ error: 'Webhook secret not configured' }, { status: 401 });
+  }
+  const incomingSecret = req.headers.get('x-telegram-bot-api-secret-token')?.trim() || '';
+  if (!incomingSecret || !timingSafeEqualStr(incomingSecret, configuredSecret)) {
+    return NextResponse.json({ error: 'Unauthorized webhook' }, { status: 401 });
   }
 
   let update: TelegramUpdate;
@@ -34,7 +37,7 @@ export async function POST(req: Request) {
     try {
       await handleTelegramUpdate(update);
     } catch (err) {
-      console.error('[agent-hub/telegram/webhook] background error:', err);
+      console.error('[agent-hub/telegram/webhook] background error:', safeErrorMessage(err));
     }
   });
 

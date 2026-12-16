@@ -11,6 +11,7 @@ import {
 } from '@/lib/ai/agent-memory';
 import { flushAiUsageToDb, hydrateAiUsageFromDb, recordAiUsage } from '@/lib/ai/usage-tracker';
 import { requireHubAuth } from '@/lib/auth/hub-auth';
+import { safeErrorMessage } from '@/lib/security/redact';
 import type { AdminCreatableKind } from '@/types/shared';
 
 export const maxDuration = 120;
@@ -299,9 +300,9 @@ export async function POST(req: Request) {
       turns: nextSession.turns
     });
   } catch (err) {
-    console.error('[hub/voice/chat] error:', err);
+    console.error('[hub/voice/chat] error:', safeErrorMessage(err));
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : 'Agent error' },
+      { ok: false, error: safeErrorMessage(err) || 'Agent error' },
       { status: 500 }
     );
   }

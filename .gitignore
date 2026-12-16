@@ -21,7 +21,9 @@ pnpm-debug.log*
 .vercel
 
 # local agent runtime state
+.data/ai-usage.json
 .data/agent-memory.json
+.data/project-knowledge.json
 .data/web-copilot-session.json
 .data/telegram-*.json
 tsconfig.tsbuildinfo

@@ -25,13 +25,19 @@ export async function POST(req: Request) {
 
   const webhookUrl = `${origin}/api/telegram/webhook`;
   const secretToken = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
+  if (!secretToken) {
+    return NextResponse.json(
+      { ok: false, error: 'TELEGRAM_WEBHOOK_SECRET is required before syncing webhook' },
+      { status: 500 }
+    );
+  }
 
   try {
     await callTelegramApi(
       'setWebhook',
       {
         url: webhookUrl,
-        ...(secretToken ? { secret_token: secretToken } : {}),
+        secret_token: secretToken,
         allowed_updates: ['message', 'callback_query'],
         drop_pending_updates: false
       },

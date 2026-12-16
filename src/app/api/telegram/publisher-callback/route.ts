@@ -1,4 +1,6 @@
 import { after, NextResponse } from 'next/server';
+import { timingSafeEqualStr } from '@/lib/security/crypto';
+import { safeErrorMessage } from '@/lib/security/redact';
 import {
   handleProactivePublisherCallback,
   type ProactivePublisherCallbackPayload
@@ -9,15 +11,16 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 export async function POST(req: Request) {
-  const expectedSecret =
-    process.env.TELEGRAM_WEBHOOK_SECRET?.trim() ||
-    process.env.PUBLISHER_API_KEY?.trim() ||
-    '';
-  if (expectedSecret) {
-    const incoming = req.headers.get('x-publisher-callback-secret')?.trim() || '';
-    if (incoming !== expectedSecret) {
-      return NextResponse.json({ ok: false, error: 'Unauthorized callback' }, { status: 401 });
-    }
+  const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || '';
+  if (!expectedSecret) {
+    return NextResponse.json(
+      { ok: false, error: 'Webhook secret not configured' },
+      { status: 401 }
+    );
+  }
+  const incoming = req.headers.get('x-publisher-callback-secret')?.trim() || '';
+  if (!incoming || !timingSafeEqualStr(incoming, expectedSecret)) {
+    return NextResponse.json({ ok: false, error: 'Unauthorized callback' }, { status: 401 });
   }
 
   let payload: ProactivePublisherCallbackPayload;
@@ -31,7 +34,10 @@ export async function POST(req: Request) {
     try {
       await handleProactivePublisherCallback(payload);
     } catch (err) {
-      console.error('[agent-hub/telegram/publisher-callback] delivery error:', err);
+      console.error(
+        '[agent-hub/telegram/publisher-callback] delivery error:',
+        safeErrorMessage(err)
+      );
     }
   });
 

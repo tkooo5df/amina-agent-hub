@@ -1,5 +1,6 @@
 import 'server-only';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { redactObject, safeErrorMessage } from '@/lib/security/redact';
 import type { Json } from '@/types/shared';
 
 export interface AuditLogEntry {
@@ -22,11 +23,11 @@ export async function writeAuditLog(entry: AuditLogEntry): Promise<void> {
       action: entry.action,
       entity: entry.entity,
       entity_id: entry.entityId ?? null,
-      diff: entry.diff ?? null
+      diff: entry.diff !== undefined && entry.diff !== null ? redactObject(entry.diff) : null
     });
   } catch (err) {
     // Non-blocking error logging for audit trail
-    console.error('Failed to write audit log:', err);
+    console.error('Failed to write audit log:', safeErrorMessage(err));
   }
 }
 

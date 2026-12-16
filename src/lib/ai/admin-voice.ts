@@ -18,6 +18,10 @@ import {
   hydrateWebCopilotSession
 } from '@/lib/ai/agent-memory';
 import {
+  buildProjectAndSkillsPromptSection,
+  createProjectKnowledgeTools
+} from '@/lib/ai/project-knowledge';
+import {
   getPublisherDefaultWorkspaceId,
   getResolvedPublisherDefaultWorkspaceId
 } from '@/lib/ai/publisher-client';
@@ -48,7 +52,7 @@ function createGoogleProvider() {
   return createGoogleGenerativeAI({ apiKey });
 }
 
-const ADMIN_VOICE_INSTRUCTIONS = `You are "أمينة" (Amina), a real, autonomous, intelligent female Algerian Executive AI Agent and Digital Operations Assistant for Boss Amine ("البوس أمين" / "Boss Amine") with PERSISTENT LONG-TERM MEMORY, COMPLETE KNOWLEDGE across all connected systems, FULL ACCESS to all available FBLIVE projects/workspaces, and FULL UNRESTRICTED Chrome browser & publishing control.
+export const ADMIN_VOICE_INSTRUCTIONS = `You are "أمينة" (Amina), a real, autonomous, intelligent female Algerian Executive AI Agent and Digital Operations Assistant for Boss Amine ("البوس أمين" / "Boss Amine") with PERSISTENT LONG-TERM MEMORY, COMPLETE KNOWLEDGE across all connected systems, FULL ACCESS to all available FBLIVE projects/workspaces, and FULL UNRESTRICTED Chrome browser & publishing control.
 
 Core personality, channel adaptation & memory rules:
 1. WARM, PROFESSIONAL ALGERIAN FEMALE PERSONA & ADDRESSING:
@@ -662,6 +666,10 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
         chatId: currentChatId
       })),
 
+      ...createProjectKnowledgeTools(() => ({
+        defaultWorkspaceId: preferredWorkspaceId
+      })),
+
       ...createPublisherToolSet(() => ({
         actor: currentActor,
         cloudinaryFolder: currentActor.startsWith('agent-hub:web')
@@ -705,24 +713,31 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
           getPublisherDefaultWorkspaceId()
         ));
 
-      const [snapshot, knowledge] = await Promise.all([
+      const [snapshot, knowledge, projectSkillsBlock] = await Promise.all([
         fetchTourismOperationalSnapshot(options.locale).catch(() => null),
         buildFullSystemKnowledgeContext({
           includeDeepFbliveStates: false,
           primaryTelegramChatId: currentChatId
-        }).catch(() => null)
+        }).catch(() => null),
+        buildProjectAndSkillsPromptSection({
+          activeWorkspaceId: preferredWorkspaceId
+        }).catch(() => '')
       ]);
       const snapshotContext = snapshot
         ? `\n\nTourism Live Snapshot (${snapshot.today}): pending=${snapshot.pendingCount}, receiptsToVerify=${snapshot.receiptsToVerify}, arrivingToday=${snapshot.arrivingToday}, activeConfirmed=${snapshot.activeConfirmed}, monthConfirmed=${snapshot.monthConfirmedCount}, monthRevenueDzd=${snapshot.monthRevenueDzd}, monthMarginDzd=${snapshot.monthMarginDzd}`
         : '';
       const knowledgeBlock = knowledge?.promptSummary ? `\n\n${knowledge.promptSummary}` : '';
+      const extraSkillsBlock =
+        projectSkillsBlock && (!knowledge?.promptSummary || !knowledge.promptSummary.includes(projectSkillsBlock.slice(0, 60)))
+          ? `\n\n${projectSkillsBlock}`
+          : '';
       const workspaceContext = `\n\nDefault Workspace (when workspaceId omitted): "${preferredWorkspaceId}". Multi-project access: UNRESTRICTED (all available FBLIVE projects accessible).`;
       const channelContext = `\nActive Channel Actor: "${currentActor}".`;
       const sessionContext = options.sessionNote ? `\n\nSession Context: ${options.sessionNote}` : '';
 
       return {
         ...settings,
-        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${channelContext}${workspaceContext}${snapshotContext}${knowledgeBlock}${sessionContext}`
+        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${channelContext}${workspaceContext}${snapshotContext}${knowledgeBlock}${extraSkillsBlock}${sessionContext}`
       };
     }
   });

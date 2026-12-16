@@ -29,6 +29,10 @@ import {
   Share2,
   Sparkles,
   Trash2,
+  Upload,
+  FileText,
+  ChevronDown,
+  ChevronUp,
   Volume2,
   VolumeX,
   Wrench,
@@ -40,6 +44,8 @@ import type { getHubOverviewSnapshot, LiveProbeResult } from '@/lib/hub/dashboar
 type HubData = Awaited<ReturnType<typeof getHubOverviewSnapshot>>;
 type TabKey = 'overview' | 'models' | 'sites' | 'memory' | 'copilot';
 type MemoryItem = HubData['memories'][number];
+type ProjectProfileItem = HubData['projectProfiles'][number];
+type SkillDocItem = HubData['skills'][number];
 
 interface CopilotTurn {
   id: string;
@@ -210,6 +216,56 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
   const [memWorkspaceId, setMemWorkspaceId] = useState('');
   const [memImportance, setMemImportance] = useState<'normal' | 'high'>('normal');
   const [savingMem, setSavingMem] = useState(false);
+
+  // Instructions, Per-Project Memory & SKILL.md state
+  const [customGlobalInstructions, setCustomGlobalInstructions] = useState(
+    initialData.customGlobalInstructions || ''
+  );
+  const [savingGlobalInstr, setSavingGlobalInstr] = useState(false);
+  const [globalInstrFeedback, setGlobalInstrFeedback] = useState('');
+  const [showCoreInstructions, setShowCoreInstructions] = useState(true);
+  const [showPublisherInstructions, setShowPublisherInstructions] = useState(false);
+
+  const [projectProfiles, setProjectProfiles] = useState<ProjectProfileItem[]>(
+    initialData.projectProfiles || []
+  );
+  const initialFirstWs =
+    initialData.projectProfiles?.[0]?.workspaceId ||
+    initialData.allWorkspaces?.[0]?.id ||
+    'default';
+  const [selectedProjWsId, setSelectedProjWsId] = useState<string>(initialFirstWs);
+  const activeProjObj = useMemo(
+    () =>
+      projectProfiles.find((p) => p.workspaceId === selectedProjWsId) ||
+      projectProfiles[0] || {
+        workspaceId: selectedProjWsId,
+        name: selectedProjWsId,
+        description: '',
+        domainUrl: '',
+        audience: '',
+        tone: '',
+        contacts: '',
+        productsOrServices: '',
+        publishingRules: '',
+        memorySummary: '',
+        customInstructions: '',
+        updatedAt: ''
+      },
+    [projectProfiles, selectedProjWsId]
+  );
+  const [projForm, setProjForm] = useState<ProjectProfileItem>(activeProjObj);
+  const [savingProjProfile, setSavingProjProfile] = useState(false);
+  const [projFeedback, setProjFeedback] = useState('');
+
+  const [skills, setSkills] = useState<SkillDocItem[]>(initialData.skills || []);
+  const [skillIdEditing, setSkillIdEditing] = useState<string | undefined>(undefined);
+  const [skillName, setSkillName] = useState('');
+  const [skillDesc, setSkillDesc] = useState('');
+  const [skillScope, setSkillScope] = useState<'global' | 'project'>('global');
+  const [skillWorkspaceId, setSkillWorkspaceId] = useState(initialFirstWs);
+  const [skillContent, setSkillContent] = useState('');
+  const [savingSkill, setSavingSkill] = useState(false);
+  const skillFileRef = useRef<HTMLInputElement | null>(null);
 
   // Voice Copilot state (persisted via /api/hub/voice/chat)
   const [turns, setTurns] = useState<CopilotTurn[]>(
@@ -401,6 +457,15 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
         if (Array.isArray(body.data.memories)) {
           setMemories(body.data.memories);
         }
+        if (Array.isArray(body.data.projectProfiles)) {
+          setProjectProfiles(body.data.projectProfiles);
+        }
+        if (Array.isArray(body.data.skills)) {
+          setSkills(body.data.skills);
+        }
+        if (typeof body.data.customGlobalInstructions === 'string') {
+          setCustomGlobalInstructions(body.data.customGlobalInstructions);
+        }
       }
     } finally {
       setRefreshing(false);
@@ -504,6 +569,152 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
   async function handleLogout() {
     await fetch('/api/auth/logout', { method: 'POST' });
     router.refresh();
+  }
+
+  function selectProjectForKnowledge(wsId: string) {
+    setSelectedProjWsId(wsId);
+    setProjFeedback('');
+    const found = projectProfiles.find((p) => p.workspaceId === wsId);
+    if (found) {
+      setProjForm(found);
+    } else {
+      const wsInfo = data.allWorkspaces.find((w) => w.id === wsId);
+      setProjForm({
+        workspaceId: wsId,
+        name: wsInfo?.name || wsId,
+        description: wsInfo?.description || '',
+        domainUrl: '',
+        audience: '',
+        tone: '',
+        contacts: '',
+        productsOrServices: '',
+        publishingRules: '',
+        memorySummary: '',
+        customInstructions: '',
+        updatedAt: ''
+      });
+    }
+  }
+
+  async function handleSaveGlobalInstructions(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingGlobalInstr(true);
+    setGlobalInstrFeedback('');
+    try {
+      const res = await fetch('/api/hub/knowledge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save_global_instructions',
+          customGlobalInstructions
+        })
+      });
+      const body = (await res.json()) as { ok?: boolean; customGlobalInstructions?: string };
+      if (body.ok) {
+        setCustomGlobalInstructions(body.customGlobalInstructions || '');
+        setGlobalInstrFeedback(t.savedSuccess);
+      }
+    } finally {
+      setSavingGlobalInstr(false);
+    }
+  }
+
+  async function handleSaveProjectProfile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!projForm.workspaceId) return;
+    setSavingProjProfile(true);
+    setProjFeedback('');
+    try {
+      const res = await fetch('/api/hub/knowledge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save_project_profile',
+          ...projForm
+        })
+      });
+      const body = (await res.json()) as {
+        ok?: boolean;
+        project?: ProjectProfileItem;
+        projectProfiles?: ProjectProfileItem[];
+      };
+      if (body.ok) {
+        if (Array.isArray(body.projectProfiles)) {
+          setProjectProfiles(body.projectProfiles);
+        }
+        if (body.project) {
+          setProjForm(body.project);
+        }
+        setProjFeedback(t.savedSuccess);
+      }
+    } finally {
+      setSavingProjProfile(false);
+    }
+  }
+
+  async function handleSkillFileImport(files: FileList | null) {
+    const file = files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    if (!skillName.trim()) {
+      setSkillName(file.name.replace(/\.md$/i, ''));
+    }
+    setSkillContent(text);
+    if (skillFileRef.current) skillFileRef.current.value = '';
+  }
+
+  async function handleSaveSkill(e: React.FormEvent) {
+    e.preventDefault();
+    if (!skillName.trim() || !skillContent.trim() || savingSkill) return;
+    setSavingSkill(true);
+    try {
+      const res = await fetch('/api/hub/knowledge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save_skill',
+          skillId: skillIdEditing,
+          name: skillName.trim(),
+          description: skillDesc.trim(),
+          scope: skillScope,
+          workspaceId: skillScope === 'project' ? skillWorkspaceId : undefined,
+          enabled: true,
+          content: skillContent.trim()
+        })
+      });
+      const body = (await res.json()) as { ok?: boolean; skills?: SkillDocItem[] };
+      if (body.ok && Array.isArray(body.skills)) {
+        setSkills(body.skills);
+        setSkillIdEditing(undefined);
+        setSkillName('');
+        setSkillDesc('');
+        setSkillContent('');
+      }
+    } finally {
+      setSavingSkill(false);
+    }
+  }
+
+  async function handleToggleSkill(skillId: string, enabled: boolean) {
+    const res = await fetch('/api/hub/knowledge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'toggle_skill', skillId, enabled })
+    });
+    const body = (await res.json()) as { ok?: boolean; skills?: SkillDocItem[] };
+    if (body.ok && Array.isArray(body.skills)) {
+      setSkills(body.skills);
+    }
+  }
+
+  async function handleDeleteSkill(skillId: string) {
+    const res = await fetch(`/api/hub/knowledge?skillId=${encodeURIComponent(skillId)}`, {
+      method: 'DELETE'
+    });
+    const body = (await res.json()) as { ok?: boolean; skills?: SkillDocItem[] };
+    if (body.ok && Array.isArray(body.skills)) {
+      setSkills(body.skills);
+    }
   }
 
   async function handleSaveMemory(e: React.FormEvent) {
@@ -1928,7 +2139,419 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
         )}
 
         {tab === 'memory' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="space-y-6">
+            {/* 1. Per-Project Memory & Instructions */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                    {t.projectKnowledgeTitle}
+                  </h2>
+                  <p className="text-xs text-[var(--ink-2)] mt-0.5">{t.projectKnowledgeSub}</p>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {(projectProfiles.length > 0
+                    ? projectProfiles.map((p) => ({ id: p.workspaceId, name: p.name }))
+                    : data.allWorkspaces.map((w) => ({ id: w.id, name: w.name }))
+                  ).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => selectProjectForKnowledge(p.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                        projForm.workspaceId === p.id
+                          ? 'bg-[var(--brand-navy)] text-white border-[var(--brand-navy)]'
+                          : 'bg-[var(--canvas-2)] text-[var(--ink)] border-[var(--line)] hover:border-[var(--brand-teal)]'
+                      }`}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveProjectProfile} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[var(--ink-2)] mb-1">
+                        {t.projDomainLabel}
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={projForm.domainUrl}
+                        onChange={(e) => setProjForm({ ...projForm, domainUrl: e.target.value })}
+                        placeholder="https://..."
+                        className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[var(--ink-2)] mb-1">
+                        {t.projContactsLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={projForm.contacts}
+                        onChange={(e) => setProjForm({ ...projForm, contacts: e.target.value })}
+                        placeholder="07... / WhatsApp / Email"
+                        className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[var(--ink-2)] mb-1">
+                      {t.projAudienceLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={projForm.audience}
+                      onChange={(e) => setProjForm({ ...projForm, audience: e.target.value })}
+                      className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[var(--ink-2)] mb-1">
+                      {t.projToneLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={projForm.tone}
+                      onChange={(e) => setProjForm({ ...projForm, tone: e.target.value })}
+                      className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[var(--ink-2)] mb-1">
+                      {t.projProductsLabel}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={projForm.productsOrServices}
+                      onChange={(e) =>
+                        setProjForm({ ...projForm, productsOrServices: e.target.value })
+                      }
+                      className="w-full p-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[var(--ink-2)] mb-1">
+                      {t.projPublishingRulesLabel}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={projForm.publishingRules}
+                      onChange={(e) =>
+                        setProjForm({ ...projForm, publishingRules: e.target.value })
+                      }
+                      className="w-full p-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3 flex flex-col">
+                  <div>
+                    <label className="block text-[11px] font-medium text-[var(--ink-2)] mb-1">
+                      {t.projMemorySummaryLabel}
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={projForm.memorySummary}
+                      onChange={(e) => setProjForm({ ...projForm, memorySummary: e.target.value })}
+                      className="w-full p-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs leading-relaxed"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-[var(--brand-navy)] mb-1">
+                      {t.projInstructionsLabel} ({projForm.name})
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={projForm.customInstructions}
+                      onChange={(e) =>
+                        setProjForm({ ...projForm, customInstructions: e.target.value })
+                      }
+                      className="w-full p-3 rounded-xl border border-[var(--brand-teal)] bg-[var(--canvas-2)] text-xs leading-relaxed"
+                    />
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3 space-y-1.5">
+                    <p className="text-[11px] font-semibold text-[var(--brand-navy)]">
+                      {t.effectivePromptPreviewLabel}
+                    </p>
+                    <pre
+                      dir="auto"
+                      className="text-[11px] text-[var(--ink-2)] whitespace-pre-wrap font-mono max-h-28 overflow-y-auto"
+                    >
+                      {[
+                        projForm.memorySummary && `[Memory] ${projForm.memorySummary}`,
+                        projForm.customInstructions && `[Instructions] ${projForm.customInstructions}`,
+                        ...skills
+                          .filter(
+                            (s) =>
+                              s.enabled &&
+                              (s.scope === 'global' || s.workspaceId === projForm.workspaceId)
+                          )
+                          .map((s) => `[SKILL.md: ${s.name}] ${s.content.slice(0, 140)}...`)
+                      ]
+                        .filter(Boolean)
+                        .join('\n') || t.noItems}
+                    </pre>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <button
+                      type="submit"
+                      disabled={savingProjProfile}
+                      className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--brand-teal-strong)] text-white text-xs font-semibold hover:bg-[var(--brand-navy)] disabled:opacity-45"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>{savingProjProfile ? t.saving : t.saveProjectKnowledgeBtn}</span>
+                    </button>
+                    {projFeedback && (
+                      <span className="text-xs font-semibold text-[var(--success)]">
+                        {projFeedback}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </form>
+            </section>
+
+            {/* 2. Mandatory SKILL.md Extensions */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <FileText className="w-5 h-5 text-[var(--brand-teal)]" />
+                  <div>
+                    <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                      {t.skillsTitle} ({skills.length})
+                    </h2>
+                    <p className="text-xs text-[var(--ink-2)] mt-0.5">{t.skillsSub}</p>
+                  </div>
+                </div>
+
+                <div>
+                  <input
+                    ref={skillFileRef}
+                    type="file"
+                    accept=".md,.txt,text/markdown,text/plain"
+                    className="hidden"
+                    onChange={(e) => void handleSkillFileImport(e.target.files)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => skillFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas-2)] hover:bg-[var(--canvas)] text-xs font-semibold text-[var(--brand-navy)]"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{t.uploadSkillFileBtn}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <form onSubmit={handleSaveSkill} className="lg:col-span-5 space-y-3">
+                  <input
+                    type="text"
+                    value={skillName}
+                    onChange={(e) => setSkillName(e.target.value)}
+                    placeholder={t.skillNamePlaceholder}
+                    className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={skillDesc}
+                    onChange={(e) => setSkillDesc(e.target.value)}
+                    placeholder={t.skillDescPlaceholder}
+                    className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={skillScope}
+                      onChange={(e) => setSkillScope(e.target.value === 'project' ? 'project' : 'global')}
+                      className="h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                    >
+                      <option value="global">{t.skillScopeGlobal}</option>
+                      <option value="project">{t.skillScopeProject}</option>
+                    </select>
+                    {skillScope === 'project' && (
+                      <select
+                        value={skillWorkspaceId}
+                        onChange={(e) => setSkillWorkspaceId(e.target.value)}
+                        className="h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                      >
+                        {(projectProfiles.length > 0
+                          ? projectProfiles.map((p) => ({ id: p.workspaceId, name: p.name }))
+                          : data.allWorkspaces.map((w) => ({ id: w.id, name: w.name }))
+                        ).map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                  <textarea
+                    rows={6}
+                    value={skillContent}
+                    onChange={(e) => setSkillContent(e.target.value)}
+                    placeholder={t.skillContentPlaceholder}
+                    className="w-full p-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs font-mono leading-relaxed"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingSkill || !skillName.trim() || !skillContent.trim()}
+                    className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[var(--brand-navy)] text-white text-xs font-semibold hover:bg-[var(--brand-teal-strong)] disabled:opacity-45"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{savingSkill ? t.saving : t.saveSkillBtn}</span>
+                  </button>
+                </form>
+
+                <div className="lg:col-span-7 space-y-2.5 max-h-[380px] overflow-y-auto">
+                  {skills.length === 0 ? (
+                    <p className="text-xs text-[var(--ink-2)] py-8 text-center">{t.noItems}</p>
+                  ) : (
+                    skills.map((sk) => (
+                      <div
+                        key={sk.id}
+                        className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--brand-teal-soft)] text-[var(--brand-teal-strong)]">
+                              {sk.scope === 'project' ? sk.workspaceId : 'global'}
+                            </span>
+                            <span className="text-xs font-semibold text-[var(--brand-navy)]">
+                              {sk.name}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={sk.enabled}
+                                onChange={(e) => void handleToggleSkill(sk.id, e.target.checked)}
+                                className="accent-[var(--brand-teal-strong)]"
+                              />
+                              <span>{t.skillEnabledLabel}</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSkillIdEditing(sk.id);
+                                setSkillName(sk.name);
+                                setSkillDesc(sk.description);
+                                setSkillScope(sk.scope);
+                                if (sk.workspaceId) setSkillWorkspaceId(sk.workspaceId);
+                                setSkillContent(sk.content);
+                              }}
+                              className="px-2 py-1 rounded-lg border border-[var(--line)] bg-[var(--canvas)] text-[11px] font-medium"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteSkill(sk.id)}
+                              className="p-1 rounded-lg text-[var(--danger)] hover:bg-[var(--danger)]/10"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <pre className="text-[11px] text-[var(--ink-2)] whitespace-pre-wrap font-mono max-h-24 overflow-y-auto">
+                          {sk.content}
+                        </pre>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* 3. Core Agent & Publisher Bot System Instructions */}
+            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                    {t.coreInstructionsTitle}
+                  </h2>
+                  <p className="text-xs text-[var(--ink-2)] mt-0.5">{t.coreInstructionsSub}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCoreInstructions((v) => !v)}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] text-xs font-semibold text-[var(--brand-navy)]"
+                >
+                  {showCoreInstructions ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  <span>{t.showInstructionsBtn}</span>
+                </button>
+              </div>
+
+              {showCoreInstructions && (
+                <pre
+                  dir="ltr"
+                  className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-4 text-[11px] text-[var(--ink)] whitespace-pre-wrap font-mono max-h-72 overflow-y-auto leading-relaxed"
+                >
+                  {data.coreInstructions}
+                </pre>
+              )}
+
+              <div className="border-t border-[var(--line)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowPublisherInstructions((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-navy)]"
+                >
+                  {showPublisherInstructions ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  <span>{t.publisherInstructionsTitle}</span>
+                </button>
+                {showPublisherInstructions && (
+                  <pre
+                    dir="ltr"
+                    className="mt-2 rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-4 text-[11px] text-[var(--ink)] whitespace-pre-wrap font-mono max-h-60 overflow-y-auto leading-relaxed"
+                  >
+                    {data.publisherBotInstructions}
+                  </pre>
+                )}
+              </div>
+
+              <form onSubmit={handleSaveGlobalInstructions} className="space-y-2.5 pt-2 border-t border-[var(--line)]">
+                <label className="block text-xs font-semibold text-[var(--brand-navy)]">
+                  {t.customGlobalInstructionsLabel}
+                </label>
+                <textarea
+                  rows={3}
+                  value={customGlobalInstructions}
+                  onChange={(e) => setCustomGlobalInstructions(e.target.value)}
+                  className="w-full p-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs leading-relaxed"
+                />
+                <div className="flex items-center gap-3">
+                  <button
+                    type="submit"
+                    disabled={savingGlobalInstr}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[var(--brand-navy)] text-white text-xs font-semibold hover:bg-[var(--brand-teal-strong)] disabled:opacity-45"
+                  >
+                    <span>{savingGlobalInstr ? t.saving : t.saveGlobalInstructionsBtn}</span>
+                  </button>
+                  {globalInstrFeedback && (
+                    <span className="text-xs font-semibold text-[var(--success)]">
+                      {globalInstrFeedback}
+                    </span>
+                  )}
+                </div>
+              </form>
+            </section>
+
+            {/* 4. General Long-Term Memories */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Add/Update Memory */}
             <section className="lg:col-span-5 bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4 h-fit">
               <div className="flex items-center gap-2.5">
@@ -2095,6 +2718,7 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                 </div>
               )}
             </section>
+          </div>
           </div>
         )}
 

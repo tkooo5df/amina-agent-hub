@@ -1,5 +1,7 @@
 import { after, NextResponse } from 'next/server';
 import { getStoredPublisherBotConfig } from '@/lib/ai/publisher-agent';
+import { timingSafeEqualStr } from '@/lib/security/crypto';
+import { safeErrorMessage } from '@/lib/security/redact';
 import {
   getPublisherTelegramBotToken,
   handleTelegramUpdate,
@@ -20,20 +22,21 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || '';
+  if (!configuredSecret) {
+    return NextResponse.json({ error: 'Webhook secret not configured' }, { status: 401 });
+  }
+  const incomingSecret = req.headers.get('x-telegram-bot-api-secret-token')?.trim() || '';
+  if (!incomingSecret || !timingSafeEqualStr(incomingSecret, configuredSecret)) {
+    return NextResponse.json({ error: 'Unauthorized webhook' }, { status: 401 });
+  }
+
   const botToken = getPublisherTelegramBotToken();
   if (!botToken) {
     return NextResponse.json(
       { ok: false, error: 'PUBLISHER_TELEGRAM_BOT_TOKEN missing' },
       { status: 500 }
     );
-  }
-
-  const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
-  if (configuredSecret) {
-    const incomingSecret = req.headers.get('x-telegram-bot-api-secret-token');
-    if (incomingSecret !== configuredSecret) {
-      return NextResponse.json({ error: 'Unauthorized webhook' }, { status: 401 });
-    }
   }
 
   let update: TelegramUpdate;
@@ -55,7 +58,10 @@ export async function POST(req: Request) {
         cloudinaryFolder: 'abride/telegram'
       });
     } catch (err) {
-      console.error('[agent-hub/telegram/publisher-webhook] background error:', err);
+      console.error(
+        '[agent-hub/telegram/publisher-webhook] background error:',
+        safeErrorMessage(err)
+      );
     }
   });
 
