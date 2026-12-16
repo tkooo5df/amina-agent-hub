@@ -18,6 +18,7 @@ import {
 } from '@/lib/ai/publisher-client';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
 import { createSocialAnalyticsToolSet } from '@/lib/ai/social-analytics-tools';
+import { RESILIENT_EXECUTION_PROTOCOL } from '@/lib/ai/resilient-runner';
 
 const localeSchema = z.enum(['ar', 'fr', 'en']).default('ar');
 
@@ -55,7 +56,8 @@ Core Role & Capabilities:
    - Follow ANALYZE -> PLAN -> DISCUSS/CLARIFY -> DELIVER:
      * If Boss Amine didn't specify which project or platform (Instagram vs TikTok vs Facebook vs All), inspect quick availability or ask him directly before doing heavy browser navigation.
      * Whenever Boss Amine asks for written reports, recommendations, content plans, ad hooks, or CSV/Markdown files, ALWAYS use deliverOutput(replyMode: "voice_and_text" | "text_only", items: [...]) so he receives the exact copyable/downloadable deliverable!
-   - Match Boss Amine's language naturally (Algerian Darija / Arabic, French, or English). Keep spoken Telegram summaries crisp while putting full structured tables/recommendations in deliverOutput.`;
+   - Match Boss Amine's language naturally (Algerian Darija / Arabic, French, or English). Keep spoken Telegram summaries crisp while putting full structured tables/recommendations in deliverOutput.
+${RESILIENT_EXECUTION_PROTOCOL}`;
 
 export function createSocialAnalyticsAgent(
   config: { defaultActor?: string; modelId?: string } = {}
@@ -87,7 +89,7 @@ export function createSocialAnalyticsAgent(
       sessionNote: z.string().optional()
     }),
     instructions: SOCIAL_ANALYTICS_AGENT_INSTRUCTIONS,
-    stopWhen: isStepCount(35),
+    stopWhen: isStepCount(42),
     temperature: 0.25,
     maxOutputTokens: 4096,
     providerOptions: {

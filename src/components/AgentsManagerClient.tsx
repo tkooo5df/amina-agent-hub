@@ -595,25 +595,26 @@ export function AgentsManagerClient({
 
   const bioMax = BIO_LIMITS[bioPlatform];
   const bioLen = bioText.trim().length;
+  const activeAutoTasksCount = tasks.filter((x) => x.enabled && x.schedulePreset !== 'manual').length;
 
   return (
-    <div dir={dir} className="min-h-screen bg-[var(--canvas-2)] text-[var(--ink)]">
-      {/* Header */}
-      <header className="sticky top-0 z-40 bg-[var(--canvas)] border-b border-[var(--line)]">
+    <div dir={dir} className="min-h-screen hub-mesh-bg text-[var(--ink)]">
+      {/* Frosted Header */}
+      <header className="sticky top-0 z-40 hub-glass-header">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] hover:bg-[var(--brand-teal-soft)] text-xs font-semibold text-[var(--brand-navy)] shrink-0"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-[var(--line)] bg-white/90 hover:bg-[var(--brand-teal-soft)] text-xs font-bold text-[var(--brand-navy)] shrink-0 shadow-xs transition-all"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>{t.backToHub}</span>
             </Link>
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-semibold text-[var(--brand-navy)] truncate">
+              <h1 className="text-sm sm:text-base font-bold text-[var(--brand-navy)] truncate tracking-tight">
                 {t.pageTitle}
               </h1>
-              <p className="text-[11px] text-[var(--ink-2)] truncate">{t.pageSub}</p>
+              <p className="text-[11px] font-medium text-[var(--ink-3)] truncate">{t.pageSub}</p>
             </div>
           </div>
 
@@ -622,7 +623,7 @@ export function AgentsManagerClient({
               type="button"
               onClick={() => void handleRunDueNow()}
               disabled={runningDue}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-[var(--brand-teal-strong)] text-white text-xs font-semibold hover:bg-[var(--brand-navy)] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-gradient-to-r from-[#0B1B3B] to-[#0D7490] text-white text-xs font-bold hover:opacity-95 disabled:opacity-50 shadow-sm transition-all"
             >
               <Sparkles className={`w-3.5 h-3.5 ${runningDue ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">{runningDue ? t.runningDue : t.runDueBtn}</span>
@@ -632,20 +633,20 @@ export function AgentsManagerClient({
               type="button"
               onClick={() => void refreshSnapshot()}
               disabled={refreshing}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-[var(--line)] bg-[var(--canvas)] text-xs font-medium"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-[var(--line)] bg-white/90 text-xs font-semibold shadow-xs"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
 
-            <div className="flex items-center rounded-lg border border-[var(--line)] bg-[var(--canvas)] p-0.5">
+            <div className="flex items-center rounded-xl border border-[var(--line)] bg-white/90 p-0.5 shadow-xs">
               {(['ar', 'fr', 'en'] as const).map((loc) => (
                 <button
                   key={loc}
                   type="button"
                   onClick={() => setLocale(loc)}
-                  className={`px-2 py-1 text-[11px] font-semibold rounded-md ${
+                  className={`px-2 py-1 text-[11px] font-bold rounded-lg transition-all ${
                     locale === loc
-                      ? 'bg-[var(--brand-teal-strong)] text-white'
+                      ? 'bg-[var(--brand-navy)] text-white'
                       : 'text-[var(--ink-2)]'
                   }`}
                 >
@@ -658,6 +659,31 @@ export function AgentsManagerClient({
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Hero Summary Banner */}
+        <div className="rounded-2xl bg-gradient-to-r from-[#0B1B3B] via-[#133163] to-[#0D7490] text-white p-5 shadow-[var(--sh-2)] grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div className="rounded-xl bg-white/10 backdrop-blur px-4 py-3">
+            <p className="text-[11px] text-white/75">{t.agentsSectionTitle}</p>
+            <p className="text-xl font-bold mt-0.5" dir="ltr">{agents.length}</p>
+          </div>
+          <div className="rounded-xl bg-white/10 backdrop-blur px-4 py-3">
+            <p className="text-[11px] text-white/75">{t.activeAutoCount}</p>
+            <p className="text-xl font-bold mt-0.5 text-teal-200" dir="ltr">
+              {activeAutoTasksCount}/{tasks.length}
+            </p>
+          </div>
+          <div className="rounded-xl bg-white/10 backdrop-blur px-4 py-3">
+            <p className="text-[11px] text-white/75">{t.logsTitle}</p>
+            <p className="text-xl font-bold mt-0.5" dir="ltr">{runLogs.length}</p>
+          </div>
+          <div className="rounded-xl bg-white/10 backdrop-blur px-4 py-3">
+            <p className="text-[11px] text-white/75">
+              {locale === 'ar' ? 'الاسترداد التلقائي للأخطاء' : 'Self-Healing Engine'}
+            </p>
+            <p className="text-xs font-bold mt-1.5 text-amber-200">
+              {locale === 'ar' ? 'تحليل + إعادة محاولة ×3' : 'Analyze + Retry ×3 Active'}
+            </p>
+          </div>
+        </div>
         {actionBanner && (
           <div
             className={`rounded-2xl border p-4 text-xs whitespace-pre-wrap leading-relaxed flex items-start gap-2.5 ${
@@ -829,28 +855,37 @@ export function AgentsManagerClient({
                       return (
                         <div
                           key={ag.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-[var(--line)] bg-[var(--canvas)] px-3 py-2"
+                          className="flex items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-white px-3 py-2.5 shadow-2xs"
                         >
-                          <span className="text-xs font-medium text-[var(--brand-navy)] truncate">
+                          <span className="text-xs font-semibold text-[var(--brand-navy)] truncate">
                             {getAgentDisplayName(ag)}
                           </span>
                           <button
                             type="button"
+                            role="switch"
+                            aria-checked={isEnabled}
                             disabled={isBusy}
                             onClick={() => void handleToggleProjectAgent(ws.id, ag.id, !isEnabled)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 transition-colors ${
-                              isEnabled
-                                ? 'bg-[var(--brand-teal-soft)] text-[var(--brand-teal-strong)] border border-[var(--brand-teal)]/40 hover:opacity-80'
-                                : 'bg-[var(--canvas-2)] text-[var(--ink-2)] border border-[var(--line)] hover:border-[var(--brand-teal)]'
-                            }`}
+                            className="inline-flex items-center gap-2 shrink-0 disabled:opacity-50"
                           >
-                            {isEnabled
-                              ? locale === 'ar'
-                                ? 'مفعّل · إزالة'
-                                : 'Active · Remove'
-                              : locale === 'ar'
-                                ? '+ إضافة للمشروع'
-                                : '+ Add to Project'}
+                            <span className="text-[10px] font-semibold text-[var(--ink-2)]">
+                              {isEnabled
+                                ? locale === 'ar'
+                                  ? 'مفعّل'
+                                  : 'ON'
+                                : locale === 'ar'
+                                  ? 'مُزال'
+                                  : 'OFF'}
+                            </span>
+                            <span
+                              className={`w-9 h-5 rounded-full p-0.5 flex items-center transition-colors ${
+                                isEnabled
+                                  ? 'bg-[var(--brand-teal-strong)] justify-end'
+                                  : 'bg-slate-300 justify-start'
+                              }`}
+                            >
+                              <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
+                            </span>
                           </button>
                         </div>
                       );

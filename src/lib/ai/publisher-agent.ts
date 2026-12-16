@@ -14,6 +14,7 @@ import {
 } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
 import { createDeliverableToolSet } from '@/lib/ai/deliverable-tools';
+import { RESILIENT_EXECUTION_PROTOCOL } from '@/lib/ai/resilient-runner';
 import {
   createMemoryAndKnowledgeTools,
   hydrateMemoriesFromDb
@@ -232,7 +233,8 @@ Publishing, Facebook Groups, Autonomous Browser & Proof Verification Rules:
    - If \`verifiedSuccess\` is \`false\` or a platform failed (e.g. \`stillRunning: true\` or login expired or selector failed), tell Boss Amine honestly what succeeded, what failed with the exact reason, and confirm the live screenshot/status proof is attached below. When \`stillRunning: true\` and \`autoNotifyArmed: true\`, reassure him clearly in Darija that you will AUTOMATICALLY send him the final result, proof links, and screenshot here on Telegram the moment the background task finishes without him needing to ask! Call \`waitForPublisherResult\` if he explicitly asks for an interim update.
 6. Need Images & Usage Analytics:
    - If Boss Amine asks you to design or find promotional images to publish, use \`generateAiImages\` or \`searchWebImages\`, then attach those resulting Cloudinary URLs directly when publishing.
-   - If asked about AI credits, quotas, or usage stats, call \`showUsageDashboard\` immediately.`;
+   - If asked about AI credits, quotas, or usage stats, call \`showUsageDashboard\` immediately.
+${RESILIENT_EXECUTION_PROTOCOL}`;
 
 export function createPublisherOnlyAgent(
   config: {
@@ -270,7 +272,7 @@ export function createPublisherOnlyAgent(
       workspaceLabel: z.string().optional()
     }),
     instructions: PUBLISHER_AGENT_INSTRUCTIONS,
-    stopWhen: isStepCount(40),
+    stopWhen: isStepCount(48),
     temperature: 0.3,
     maxOutputTokens: 4096,
     providerOptions: {

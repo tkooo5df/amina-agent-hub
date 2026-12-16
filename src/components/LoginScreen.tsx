@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Bot, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { Bot, Cpu, Eye, EyeOff, Globe, Lock, ShieldCheck, Sparkles } from 'lucide-react';
 import { HUB_MESSAGES, type HubLocale } from '@/lib/hub/i18n';
 
 export function LoginScreen({ initialLocale = 'ar' }: { initialLocale?: HubLocale }) {
@@ -41,27 +41,27 @@ export function LoginScreen({ initialLocale = 'ar' }: { initialLocale?: HubLocal
   }
 
   return (
-    <div dir={dir} className="min-h-screen flex flex-col justify-between bg-[var(--canvas-2)] px-4 py-8">
-      <div className="max-w-md w-full mx-auto flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="h-10 w-10 rounded-xl bg-[var(--brand-navy)] text-white flex items-center justify-center">
-            <Bot className="w-5 h-5" strokeWidth={1.75} />
+    <div dir={dir} className="min-h-screen flex flex-col justify-between hub-mesh-bg px-4 py-8">
+      <div className="max-w-lg w-full mx-auto flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-[#0B1B3B] via-[#133163] to-[#0D7490] text-white flex items-center justify-center shadow-[var(--sh-2)]">
+            <Bot className="w-5 h-5" strokeWidth={1.8} />
           </div>
           <div>
-            <p className="text-sm font-semibold text-[var(--brand-navy)]">{t.brandName}</p>
-            <p className="text-xs text-[var(--ink-2)]">{t.brandSub}</p>
+            <p className="text-sm font-bold text-[var(--brand-navy)] tracking-tight">{t.brandName}</p>
+            <p className="text-[11px] font-medium text-[var(--ink-3)]">{t.brandSub}</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 rounded-full bg-[var(--canvas)] border border-[var(--line)] p-1">
+        <div className="flex items-center gap-1 rounded-full bg-white/90 backdrop-blur border border-[var(--line)] p-1 shadow-sm">
           {(['ar', 'fr', 'en'] as const).map((loc) => (
             <button
               key={loc}
               type="button"
               onClick={() => setLocale(loc)}
-              className={`px-2.5 py-1 text-xs font-medium rounded-full transition-colors ${
+              className={`px-3 py-1 text-xs font-semibold rounded-full transition-all ${
                 locale === loc
-                  ? 'bg-[var(--brand-navy)] text-white'
+                  ? 'bg-gradient-to-r from-[#0B1B3B] to-[#0D7490] text-white shadow-sm'
                   : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
               }`}
             >
@@ -71,20 +71,30 @@ export function LoginScreen({ initialLocale = 'ar' }: { initialLocale?: HubLocal
         </div>
       </div>
 
-      <main className="max-w-md w-full mx-auto my-auto py-8">
-        <div className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 sm:p-8 shadow-[var(--sh-2)]">
-          <div className="h-12 w-12 rounded-2xl bg-[var(--brand-teal-soft)] text-[var(--brand-teal-strong)] flex items-center justify-center mb-5">
-            <ShieldCheck className="w-6 h-6" strokeWidth={1.75} />
+      <main className="max-w-lg w-full mx-auto my-auto py-8">
+        <div className="bg-white/95 backdrop-blur-md border border-[var(--line)] rounded-3xl p-7 sm:p-9 shadow-[var(--sh-2)] relative overflow-hidden">
+          <div className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-[#0B1B3B] via-[#0EA5A4] to-[#D97706]" />
+
+          <div className="flex items-center justify-between gap-3 mb-6">
+            <div className="h-13 w-13 rounded-2xl bg-gradient-to-br from-[var(--brand-teal-soft)] to-[#CCFBF1] text-[var(--brand-teal-strong)] flex items-center justify-center border border-[#0EA5A4]/20">
+              <ShieldCheck className="w-7 h-7" strokeWidth={1.75} />
+            </div>
+            <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--canvas-2)] border border-[var(--line)] text-[11px] font-semibold text-[var(--brand-navy)]">
+              <Sparkles className="w-3.5 h-3.5 text-[var(--brand-teal)]" />
+              <span>AI Orchestrator Console</span>
+            </div>
           </div>
 
-          <h1 className="text-2xl font-semibold text-[var(--brand-navy)] mb-2">{t.loginTitle}</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold text-[var(--brand-navy)] mb-2 tracking-tight">
+            {t.loginTitle}
+          </h1>
           <p className="text-sm text-[var(--ink-2)] leading-relaxed mb-6">{t.loginSubtitle}</p>
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label
                 htmlFor="hub-passcode"
-                className="block text-sm font-medium text-[var(--ink)] mb-1.5 text-start"
+                className="block text-xs font-semibold text-[var(--brand-navy)] mb-2 text-start uppercase tracking-wide"
               >
                 {t.passcodeLabel}
               </label>
@@ -98,13 +108,13 @@ export function LoginScreen({ initialLocale = 'ar' }: { initialLocale?: HubLocal
                   placeholder={t.passcodePlaceholder}
                   autoComplete="current-password"
                   required
-                  className="w-full h-12 ps-10 pe-11 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-sm text-[var(--ink)] focus:outline-none focus:border-2 focus:border-[var(--ink)]"
+                  className="w-full h-12 ps-10 pe-11 rounded-2xl border border-[var(--line-strong)] bg-[var(--canvas-2)]/60 focus:bg-white text-sm text-[var(--ink)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-teal)]/30 focus:border-[var(--brand-teal-strong)] transition-all"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPass((v) => !v)}
                   aria-label="Toggle visibility"
-                  className="absolute top-1/2 -translate-y-1/2 end-3 text-[var(--ink-2)] hover:text-[var(--ink)] p-1"
+                  className="absolute top-1/2 -translate-y-1/2 end-3 text-[var(--ink-2)] hover:text-[var(--ink)] p-1.5 rounded-lg hover:bg-[var(--canvas-2)]"
                 >
                   {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
@@ -112,7 +122,7 @@ export function LoginScreen({ initialLocale = 'ar' }: { initialLocale?: HubLocal
             </div>
 
             {error && (
-              <p className="text-sm text-[var(--danger)] bg-[var(--canvas-2)] border border-[var(--danger)]/30 rounded-xl px-3 py-2">
+              <p className="text-sm text-[var(--danger)] bg-red-50 border border-red-200 rounded-2xl px-4 py-2.5">
                 {error}
               </p>
             )}
@@ -120,16 +130,27 @@ export function LoginScreen({ initialLocale = 'ar' }: { initialLocale?: HubLocal
             <button
               type="submit"
               disabled={loading || !passcode.trim()}
-              className="w-full h-12 rounded-xl bg-[var(--brand-teal-strong)] hover:bg-[var(--brand-navy)] text-white font-semibold text-sm transition-colors disabled:opacity-50"
+              className="w-full h-12 rounded-2xl bg-gradient-to-r from-[#0B1B3B] via-[#133163] to-[#0D7490] hover:opacity-95 text-white font-semibold text-sm shadow-md transition-all disabled:opacity-50"
             >
               {loading ? t.loggingIn : t.loginButton}
             </button>
           </form>
+
+          <div className="mt-6 pt-5 border-t border-[var(--line)] grid grid-cols-2 gap-2.5 text-[11px] text-[var(--ink-2)]">
+            <div className="flex items-center gap-2 rounded-xl bg-[var(--canvas-2)] px-3 py-2">
+              <Cpu className="w-3.5 h-3.5 text-[var(--brand-teal)] shrink-0" />
+              <span className="truncate">Multi-Agent & Auto-Recovery</span>
+            </div>
+            <div className="flex items-center gap-2 rounded-xl bg-[var(--canvas-2)] px-3 py-2">
+              <Globe className="w-3.5 h-3.5 text-[var(--brand-navy)] shrink-0" />
+              <span className="truncate">FB · IG · TikTok · Tourism</span>
+            </div>
+          </div>
         </div>
       </main>
 
-      <footer className="text-center text-xs text-[var(--ink-3)]">
-        GHAEXPLORE · Standalone AI Operations Hub
+      <footer className="text-center text-xs text-[var(--ink-3)] font-medium">
+        AMINA AGENT HUB · Standalone Multi-Project AI Operations Console
       </footer>
     </div>
   );

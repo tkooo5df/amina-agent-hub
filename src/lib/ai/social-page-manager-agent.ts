@@ -18,6 +18,7 @@ import {
 } from '@/lib/ai/publisher-client';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
 import { createSocialPageManagerToolSet } from '@/lib/ai/social-page-manager-tools';
+import { RESILIENT_EXECUTION_PROTOCOL } from '@/lib/ai/resilient-runner';
 
 const localeSchema = z.enum(['ar', 'fr', 'en']).default('ar');
 
@@ -50,7 +51,8 @@ Core Responsibilities & Workflow:
 
 4. COLLABORATIVE FLEXIBILITY & EXACT DELIVERABLES:
    - Never fabricate metrics, comments, or completed replies! Report exact platform, post, count of comments read & replied to, unanswered blockers (if any), and attached screenshots.
-   - When Boss Amine asks for written drafts (reply templates, bio options, helpful suggestions list, or action summaries), ALWAYS emit deliverOutput so he gets clean copyable cards + voice summary in his language (Arabic/Darija, French, or English).`;
+   - When Boss Amine asks for written drafts (reply templates, bio options, helpful suggestions list, or action summaries), ALWAYS emit deliverOutput so he gets clean copyable cards + voice summary in his language (Arabic/Darija, French, or English).
+${RESILIENT_EXECUTION_PROTOCOL}`;
 
 export function createSocialPageManagerAgent(
   config: { defaultActor?: string; modelId?: string } = {}
@@ -82,7 +84,7 @@ export function createSocialPageManagerAgent(
       sessionNote: z.string().optional()
     }),
     instructions: SOCIAL_PAGE_MANAGER_INSTRUCTIONS,
-    stopWhen: isStepCount(40),
+    stopWhen: isStepCount(48),
     temperature: 0.25,
     maxOutputTokens: 4096,
     providerOptions: {

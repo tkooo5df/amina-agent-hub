@@ -18,6 +18,7 @@ import { createSocialAnalyticsAgent } from '@/lib/ai/social-analytics-agent';
 import { createSocialAnalyticsToolSet } from '@/lib/ai/social-analytics-tools';
 import { createSocialPageManagerAgent } from '@/lib/ai/social-page-manager-agent';
 import { createSocialPageManagerToolSet } from '@/lib/ai/social-page-manager-tools';
+import { RESILIENT_EXECUTION_PROTOCOL } from '@/lib/ai/resilient-runner';
 import {
   buildFullSystemKnowledgeContext,
   createMemoryAndKnowledgeTools,
@@ -165,8 +166,8 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       defaultWorkspaceId: z.string().optional(),
       sessionNote: z.string().optional()
     }),
-    instructions: ADMIN_VOICE_INSTRUCTIONS,
-    stopWhen: isStepCount(40),
+    instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n${RESILIENT_EXECUTION_PROTOCOL}`,
+    stopWhen: isStepCount(50),
     temperature: 0.3,
     maxOutputTokens: 4096,
     providerOptions: {
@@ -897,7 +898,7 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
 
       return {
         ...settings,
-        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${channelContext}${workspaceContext}${snapshotContext}${knowledgeBlock}${extraSkillsBlock}${sessionContext}`
+        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n${RESILIENT_EXECUTION_PROTOCOL}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${channelContext}${workspaceContext}${snapshotContext}${knowledgeBlock}${extraSkillsBlock}${sessionContext}`
       };
     }
   });

@@ -5,6 +5,7 @@ import { ADMIN_VOICE_LLM_FALLBACKS, createAdminVoiceAgent } from '@/lib/ai/admin
 import { createSocialAnalyticsAgent } from '@/lib/ai/social-analytics-agent';
 import { createSocialPageManagerAgent } from '@/lib/ai/social-page-manager-agent';
 import { isAgentEnabledForProject } from '@/lib/ai/project-knowledge';
+import { runWithSelfHealingRecovery, type AgentResultLike } from '@/lib/ai/resilient-runner';
 import {
   hydrateMemoriesFromDb,
   hydrateWebCopilotSession,
@@ -145,79 +146,70 @@ export async function POST(req: Request) {
       | Awaited<ReturnType<ReturnType<typeof createAdminVoiceAgent>['generate']>>
       | Awaited<ReturnType<ReturnType<typeof createSocialAnalyticsAgent>['generate']>>
       | Awaited<ReturnType<ReturnType<typeof createSocialPageManagerAgent>['generate']>>;
-    let result: AgentGenerateResult | null = null;
-    let lastErr: unknown = null;
 
-    for (const modelId of ADMIN_VOICE_LLM_FALLBACKS) {
-      const t0 = Date.now();
-      try {
+    const resilientOut = await runWithSelfHealingRecovery<AgentResultLike>({
+      models: ADMIN_VOICE_LLM_FALLBACKS,
+      maxRecoveryAttempts: 2,
+      runModelAttempt: async ({ modelId, recoveryInstruction }) => {
+        const effectiveMessages: ModelMessage[] = recoveryInstruction
+          ? [...modelMessages, { role: 'user', content: recoveryInstruction }]
+          : modelMessages;
+
         if (agentId === 'social_analytics') {
           const analyticsAgent = createSocialAnalyticsAgent({
             defaultActor: 'agent-hub:web:analytics',
             modelId
           });
-          result = await analyticsAgent.generate({
-            messages: modelMessages,
+          return (await analyticsAgent.generate({
+            messages: effectiveMessages,
             options: {
               locale,
               actor: 'agent-hub:web:analytics',
               defaultWorkspaceId: activeWorkspaceId || undefined,
               sessionNote: noteParts.join(' | ') || undefined
             }
-          });
-        } else if (agentId === 'social_page_manager') {
+          })) as unknown as AgentResultLike;
+        }
+        if (agentId === 'social_page_manager') {
           const pageMgrAgent = createSocialPageManagerAgent({
             defaultActor: 'agent-hub:web:page_manager',
             modelId
           });
-          result = await pageMgrAgent.generate({
-            messages: modelMessages,
+          return (await pageMgrAgent.generate({
+            messages: effectiveMessages,
             options: {
               locale,
               actor: 'agent-hub:web:page_manager',
               defaultWorkspaceId: activeWorkspaceId || undefined,
               sessionNote: noteParts.join(' | ') || undefined
             }
-          });
-        } else {
-          const aminaAgent = createAdminVoiceAgent({ defaultActor: 'agent-hub:web', modelId });
-          result = await aminaAgent.generate({
-            messages: modelMessages,
-            options: {
-              locale,
-              actor: 'agent-hub:web',
-              defaultWorkspaceId: activeWorkspaceId || undefined,
-              sessionNote: noteParts.join(' | ') || undefined
-            }
-          });
+          })) as unknown as AgentResultLike;
         }
-        const usage = (result as { totalUsage?: { inputTokens?: number; outputTokens?: number } }).totalUsage;
+        const aminaAgent = createAdminVoiceAgent({ defaultActor: 'agent-hub:web', modelId });
+        return (await aminaAgent.generate({
+          messages: effectiveMessages,
+          options: {
+            locale,
+            actor: 'agent-hub:web',
+            defaultWorkspaceId: activeWorkspaceId || undefined,
+            sessionNote: noteParts.join(' | ') || undefined
+          }
+        })) as unknown as AgentResultLike;
+      },
+      onModelUsage: ({ modelId, status, latencyMs, usage }) => {
         recordAiUsage({
           service: 'llm',
           provider: 'gemini',
           model: modelId,
-          status: 'ok',
+          status,
           inputTokens: usage?.inputTokens,
           outputTokens: usage?.outputTokens,
-          latencyMs: Date.now() - t0
-        });
-        break;
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        recordAiUsage({
-          service: 'llm',
-          provider: 'gemini',
-          model: modelId,
-          status: /429|quota/i.test(msg) ? 'rate_limited' : 'error',
-          latencyMs: Date.now() - t0
+          latencyMs
         });
       }
-    }
+    });
 
-    if (!result) {
-      throw lastErr || new Error('All Gemini models failed');
-    }
+    const result = resilientOut.result as unknown as AgentGenerateResult;
 
     const replyText = (result.text || '').trim() || 'تم تنفيذ الطلب.';
     const screenshots: string[] = [];
@@ -384,6 +376,9 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       text: replyText,
+      attempts: resilientOut.attempts,
+      recovered: resilientOut.recovered,
+      recoveryNotes: resilientOut.recoveryNotes,
       screenshots: uniqueScreenshots,
       proofLinks: uniqueLinks,
       toolsUsed: uniqueTools,

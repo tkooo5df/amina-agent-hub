@@ -4,6 +4,7 @@ import { ADMIN_VOICE_LLM_FALLBACKS, createAdminVoiceAgent } from '@/lib/ai/admin
 import { createPublisherOnlyAgent } from '@/lib/ai/publisher-agent';
 import { isPublisherJobAcked, markPublisherJobAcked } from '@/lib/ai/publisher-client';
 import { redactSecrets, safeErrorMessage } from '@/lib/security/redact';
+import { runWithSelfHealingRecovery, type AgentResultLike } from '@/lib/ai/resilient-runner';
 import type { AdminCreatableKind, Json } from '@/types/shared';
 import {
   describeVideoWithGemini,
@@ -774,16 +775,18 @@ async function executeAdminTurn(params: {
           ? ADMIN_VOICE_LLM_FALLBACKS
           : (['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite'] as const);
 
-      let result:
+      type TelegramAgentResult =
         | Awaited<ReturnType<ReturnType<typeof createAdminVoiceAgent>['generate']>>
-        | Awaited<ReturnType<ReturnType<typeof createPublisherOnlyAgent>['generate']>>
-        | null = null;
-      let lastLlmErr: unknown = null;
+        | Awaited<ReturnType<ReturnType<typeof createPublisherOnlyAgent>['generate']>>;
 
-      for (let idx = 0; idx < llmCandidates.length; idx++) {
-        const modelId = llmCandidates[idx];
-        const t0 = Date.now();
-        try {
+      const resilient = await runWithSelfHealingRecovery<AgentResultLike>({
+        models: llmCandidates,
+        maxRecoveryAttempts: 2,
+        runModelAttempt: async ({ modelId, attempt, recoveryInstruction }) => {
+          const messagesForAttempt = recoveryInstruction
+            ? [...nextMessages, { role: 'user' as const, content: recoveryInstruction }]
+            : nextMessages;
+
           if (isPublisherOnly) {
             const agent = createPublisherOnlyAgent({
               defaultActor: actor,
@@ -793,8 +796,8 @@ async function executeAdminTurn(params: {
               botKey,
               cloudinaryFolder: profile.cloudinaryFolder
             });
-            result = await agent.generate({
-              messages: nextMessages,
+            return (await agent.generate({
+              messages: messagesForAttempt,
               options: {
                 locale: params.locale,
                 actor,
@@ -803,55 +806,38 @@ async function executeAdminTurn(params: {
                 defaultWorkspaceId: profile.defaultWorkspaceId,
                 workspaceLabel: profile.workspaceLabel
               }
-            });
-          } else {
-            const agent =
-              idx === 0
-                ? createAdminVoiceAgent({ defaultActor: actor })
-                : createAdminVoiceAgent({ defaultActor: actor, modelId });
-
-            result = await agent.generate({
-              messages: nextMessages,
-              options: {
-                locale: params.locale,
-                actor,
-                chatId: params.chatId,
-                sessionNote: noteParts.join(' | ') || undefined
-              }
-            });
+            })) as unknown as AgentResultLike;
           }
 
-          const totalUsage = (
-            result as { totalUsage?: { inputTokens?: number; outputTokens?: number } }
-          ).totalUsage;
-          recordAiUsage({
-            service: 'llm',
-            provider: 'gemini',
-            model: modelId,
-            status: 'ok',
-            inputTokens: totalUsage?.inputTokens,
-            outputTokens: totalUsage?.outputTokens,
-            latencyMs: Date.now() - t0
-          });
-          break;
-        } catch (llmErr) {
-          lastLlmErr = llmErr;
-          const errStr = llmErr instanceof Error ? llmErr.message : String(llmErr);
-          const status = /429|quota/i.test(errStr) ? 'rate_limited' : 'error';
+          const agent =
+            attempt === 1 && modelId === llmCandidates[0]
+              ? createAdminVoiceAgent({ defaultActor: actor })
+              : createAdminVoiceAgent({ defaultActor: actor, modelId });
+
+          return (await agent.generate({
+            messages: messagesForAttempt,
+            options: {
+              locale: params.locale,
+              actor,
+              chatId: params.chatId,
+              sessionNote: noteParts.join(' | ') || undefined
+            }
+          })) as unknown as AgentResultLike;
+        },
+        onModelUsage: ({ modelId, status, latencyMs, usage }) => {
           recordAiUsage({
             service: 'llm',
             provider: 'gemini',
             model: modelId,
             status,
-            latencyMs: Date.now() - t0
+            inputTokens: usage?.inputTokens,
+            outputTokens: usage?.outputTokens,
+            latencyMs
           });
-          console.warn(`[telegram] LLM ${modelId} failed (${errStr.slice(0, 120)}), trying fallback...`);
         }
-      }
+      });
 
-      if (!result) {
-        throw lastLlmErr || new Error('All LLM models failed');
-      }
+      const result = resilient.result as unknown as TelegramAgentResult;
 
       const rawReply = (result.text || '').trim() || 'تم تنفيذ الطلب.';
       const telegramText = formatReplyForTelegram(rawReply);

@@ -10,6 +10,7 @@ import { createPublisherOnlyAgent, getStoredPublisherBotConfig } from '@/lib/ai/
 import { createSocialAnalyticsAgent } from '@/lib/ai/social-analytics-agent';
 import { createSocialPageManagerAgent } from '@/lib/ai/social-page-manager-agent';
 import { getEnabledProjectIdsForAgent, isAgentEnabledForProject } from '@/lib/ai/project-knowledge';
+import { runWithSelfHealingRecovery, type AgentResultLike } from '@/lib/ai/resilient-runner';
 import type { Json } from '@/types/shared';
 
 export type HubAgentId =
@@ -711,117 +712,111 @@ export async function runAgentTaskById(
   });
 
   try {
-    let generatedText = '';
-    let modelUsed: string | undefined;
     const toolsUsedSet = new Set<string>();
     const screenshots: string[] = [];
-    let lastError = '';
+    const actor = `${trigger}:${target.agentId}`;
+    const pubCfg =
+      target.agentId === 'publisher_bot'
+        ? await getStoredPublisherBotConfig().catch(() => null)
+        : null;
 
-    for (const modelId of ADMIN_VOICE_LLM_FALLBACKS) {
-      try {
-        const actor = `${trigger}:${target.agentId}`;
-        const pubCfg =
-          target.agentId === 'publisher_bot'
-            ? await getStoredPublisherBotConfig().catch(() => null)
-            : null;
+    const runOut = await runWithSelfHealingRecovery<AgentResultLike>({
+      models: ADMIN_VOICE_LLM_FALLBACKS,
+      maxRecoveryAttempts: 2,
+      runModelAttempt: async ({ modelId, recoveryInstruction }) => {
+        const promptToSend = recoveryInstruction
+          ? `${fullPrompt}\n\n${recoveryInstruction}`
+          : fullPrompt;
 
-        type GenericAgentResult = {
-          text?: string;
-          steps?: Array<{
-            toolCalls?: Array<{ toolName: string }>;
-            toolResults?: Array<{ toolName: string; output?: unknown }>;
-          }>;
-        };
-
-        let result: GenericAgentResult;
         if (target.agentId === 'social_page_manager') {
           const agent = createSocialPageManagerAgent({ defaultActor: actor, modelId });
-          result = (await agent.generate({
-            messages: [{ role: 'user', content: fullPrompt }],
+          return (await agent.generate({
+            messages: [{ role: 'user', content: promptToSend }],
             options: {
               locale,
               actor,
               defaultWorkspaceId: workspaceId || undefined,
               sessionNote: `Automated Task "${target.title}" (${trigger})`
             }
-          })) as unknown as GenericAgentResult;
-        } else if (target.agentId === 'social_analytics') {
+          })) as unknown as AgentResultLike;
+        }
+        if (target.agentId === 'social_analytics') {
           const agent = createSocialAnalyticsAgent({ defaultActor: actor, modelId });
-          result = (await agent.generate({
-            messages: [{ role: 'user', content: fullPrompt }],
+          return (await agent.generate({
+            messages: [{ role: 'user', content: promptToSend }],
             options: {
               locale,
               actor,
               defaultWorkspaceId: workspaceId || undefined,
               sessionNote: `Automated Task "${target.title}" (${trigger})`
             }
-          })) as unknown as GenericAgentResult;
-        } else if (target.agentId === 'publisher_bot') {
+          })) as unknown as AgentResultLike;
+        }
+        if (target.agentId === 'publisher_bot') {
           const agent = createPublisherOnlyAgent({
             defaultActor: actor,
             modelId,
             defaultWorkspaceId: workspaceId || pubCfg?.defaultWorkspaceId || 'default',
             workspaceLabel: pubCfg?.workspaceLabel || 'abride'
           });
-          result = (await agent.generate({
-            messages: [{ role: 'user', content: fullPrompt }],
+          return (await agent.generate({
+            messages: [{ role: 'user', content: promptToSend }],
             options: {
               locale,
               actor,
               defaultWorkspaceId: workspaceId || pubCfg?.defaultWorkspaceId || 'default'
             }
-          })) as unknown as GenericAgentResult;
-        } else {
-          const agent = createAdminVoiceAgent({ defaultActor: actor, modelId });
-          result = (await agent.generate({
-            messages: [{ role: 'user', content: fullPrompt }],
-            options: {
-              locale,
-              actor,
-              defaultWorkspaceId: workspaceId || undefined,
-              sessionNote: `Automated Task "${target.title}" (${trigger})`
-            }
-          })) as unknown as GenericAgentResult;
+          })) as unknown as AgentResultLike;
         }
-
-        generatedText = String(result.text || '').trim() || 'تم تنفيذ المهمة بنجاح.';
-        modelUsed = modelId;
-
-        for (const step of result.steps || []) {
-          for (const tc of step.toolCalls || []) {
-            toolsUsedSet.add(tc.toolName);
+        const agent = createAdminVoiceAgent({ defaultActor: actor, modelId });
+        return (await agent.generate({
+          messages: [{ role: 'user', content: promptToSend }],
+          options: {
+            locale,
+            actor,
+            defaultWorkspaceId: workspaceId || undefined,
+            sessionNote: `Automated Task "${target.title}" (${trigger})`
           }
-          for (const tr of step.toolResults || []) {
-            toolsUsedSet.add(tr.toolName);
-            const out = tr.output as Record<string, unknown> | undefined;
-            if (!out) continue;
-            if (typeof out.screenshotUrl === 'string' && /^https?:\/\//i.test(out.screenshotUrl)) {
-              screenshots.push(out.screenshotUrl);
-            }
-            if (typeof out.proofScreenshotUrl === 'string' && /^https?:\/\//i.test(out.proofScreenshotUrl)) {
-              screenshots.push(out.proofScreenshotUrl);
-            }
-            if (Array.isArray(out.screenshots)) {
-              for (const s of out.screenshots) {
-                if (typeof s === 'string' && /^https?:\/\//i.test(s)) {
-                  screenshots.push(s);
-                }
-              }
+        })) as unknown as AgentResultLike;
+      }
+    });
+
+    const modelUsed = runOut.modelUsed;
+    const generatedText = String(runOut.result.text || '').trim() || 'تم تنفيذ المهمة بنجاح.';
+    const recoveryPrefix =
+      runOut.attempts > 1
+        ? `[Auto-Recovery x${runOut.attempts}${runOut.recovered ? ' ✓' : ''}] `
+        : '';
+
+    for (const step of runOut.result.steps || []) {
+      for (const tc of step.toolCalls || []) {
+        toolsUsedSet.add(tc.toolName);
+      }
+      for (const tr of step.toolResults || []) {
+        toolsUsedSet.add(tr.toolName);
+        const out = tr.output as Record<string, unknown> | undefined;
+        if (!out) continue;
+        if (typeof out.screenshotUrl === 'string' && /^https?:\/\//i.test(out.screenshotUrl)) {
+          screenshots.push(out.screenshotUrl);
+        }
+        if (typeof out.proofScreenshotUrl === 'string' && /^https?:\/\//i.test(out.proofScreenshotUrl)) {
+          screenshots.push(out.proofScreenshotUrl);
+        }
+        if (Array.isArray(out.screenshots)) {
+          for (const s of out.screenshots) {
+            if (typeof s === 'string' && /^https?:\/\//i.test(s)) {
+              screenshots.push(s);
             }
           }
         }
-        lastError = '';
-        break;
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
       }
     }
 
     const finishedAtMs = Date.now();
     const finishedAt = new Date(finishedAtMs).toISOString();
     const durationMs = finishedAtMs - startedAtMs;
-    const status: 'ok' | 'error' = lastError && !generatedText ? 'error' : 'ok';
-    const summary = status === 'ok' ? generatedText : lastError || 'Execution failed';
+    const status: 'ok' | 'error' = runOut.diagnosis.hasRecoverableFailure && !runOut.recovered ? 'error' : 'ok';
+    const summary = `${recoveryPrefix}${generatedText}`;
     const uniqueShots = Array.from(new Set(screenshots)).slice(0, 6);
     const toolsUsed = Array.from(toolsUsedSet);
 
