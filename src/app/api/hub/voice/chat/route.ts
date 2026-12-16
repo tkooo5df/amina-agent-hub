@@ -2,11 +2,15 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { convertToModelMessages, type ModelMessage, type UIMessage } from 'ai';
 import { ADMIN_VOICE_LLM_FALLBACKS, createAdminVoiceAgent } from '@/lib/ai/admin-voice';
+import { createSocialAnalyticsAgent } from '@/lib/ai/social-analytics-agent';
+import { createSocialPageManagerAgent } from '@/lib/ai/social-page-manager-agent';
+import { isAgentEnabledForProject } from '@/lib/ai/project-knowledge';
 import {
   hydrateMemoriesFromDb,
   hydrateWebCopilotSession,
   resetWebCopilotSession,
   saveWebCopilotSession,
+  type WebCopilotDeliverable,
   type WebCopilotTurn
 } from '@/lib/ai/agent-memory';
 import { flushAiUsageToDb, hydrateAiUsageFromDb, recordAiUsage } from '@/lib/ai/usage-tracker';
@@ -50,6 +54,7 @@ export async function POST(req: Request) {
       text?: string;
       messages?: UIMessage[];
       locale?: 'ar' | 'fr' | 'en';
+      agentId?: 'amina' | 'social_analytics' | 'social_page_manager';
       activeWorkspaceId?: string;
       mediaUrls?: string[];
       reset?: boolean;
@@ -61,6 +66,12 @@ export async function POST(req: Request) {
     }
 
     const locale = body.locale === 'fr' || body.locale === 'en' ? body.locale : 'ar';
+    const agentId =
+      body.agentId === 'social_analytics'
+        ? 'social_analytics'
+        : body.agentId === 'social_page_manager'
+          ? 'social_page_manager'
+          : 'amina';
 
     await Promise.all([hydrateAiUsageFromDb(), hydrateMemoriesFromDb()]);
     const session = await hydrateWebCopilotSession();
@@ -73,6 +84,17 @@ export async function POST(req: Request) {
       body.activeWorkspaceId !== undefined
         ? body.activeWorkspaceId.trim()
         : session.activeWorkspaceId;
+
+    if (activeWorkspaceId && !(await isAgentEnabledForProject(agentId, activeWorkspaceId))) {
+      return NextResponse.json(
+        {
+          ok: false,
+          blockedByProjectSettings: true,
+          error: `الوكيل "${agentId}" غير مفعّل حالياً في إعدادات المشروع "${activeWorkspaceId}". أضِفه من إعدادات المشروع أولاً.`
+        },
+        { status: 403 }
+      );
+    }
 
     let userPromptText = (body.text || '').trim();
     let modelMessages: ModelMessage[] = [];
@@ -119,22 +141,56 @@ export async function POST(req: Request) {
       );
     }
 
-    let result: Awaited<ReturnType<ReturnType<typeof createAdminVoiceAgent>['generate']>> | null = null;
+    type AgentGenerateResult =
+      | Awaited<ReturnType<ReturnType<typeof createAdminVoiceAgent>['generate']>>
+      | Awaited<ReturnType<ReturnType<typeof createSocialAnalyticsAgent>['generate']>>
+      | Awaited<ReturnType<ReturnType<typeof createSocialPageManagerAgent>['generate']>>;
+    let result: AgentGenerateResult | null = null;
     let lastErr: unknown = null;
 
     for (const modelId of ADMIN_VOICE_LLM_FALLBACKS) {
       const t0 = Date.now();
       try {
-        const agent = createAdminVoiceAgent({ defaultActor: 'agent-hub:web', modelId });
-        result = await agent.generate({
-          messages: modelMessages,
-          options: {
-            locale,
-            actor: 'agent-hub:web',
-            defaultWorkspaceId: activeWorkspaceId || undefined,
-            sessionNote: noteParts.join(' | ') || undefined
-          }
-        });
+        if (agentId === 'social_analytics') {
+          const analyticsAgent = createSocialAnalyticsAgent({
+            defaultActor: 'agent-hub:web:analytics',
+            modelId
+          });
+          result = await analyticsAgent.generate({
+            messages: modelMessages,
+            options: {
+              locale,
+              actor: 'agent-hub:web:analytics',
+              defaultWorkspaceId: activeWorkspaceId || undefined,
+              sessionNote: noteParts.join(' | ') || undefined
+            }
+          });
+        } else if (agentId === 'social_page_manager') {
+          const pageMgrAgent = createSocialPageManagerAgent({
+            defaultActor: 'agent-hub:web:page_manager',
+            modelId
+          });
+          result = await pageMgrAgent.generate({
+            messages: modelMessages,
+            options: {
+              locale,
+              actor: 'agent-hub:web:page_manager',
+              defaultWorkspaceId: activeWorkspaceId || undefined,
+              sessionNote: noteParts.join(' | ') || undefined
+            }
+          });
+        } else {
+          const aminaAgent = createAdminVoiceAgent({ defaultActor: 'agent-hub:web', modelId });
+          result = await aminaAgent.generate({
+            messages: modelMessages,
+            options: {
+              locale,
+              actor: 'agent-hub:web',
+              defaultWorkspaceId: activeWorkspaceId || undefined,
+              sessionNote: noteParts.join(' | ') || undefined
+            }
+          });
+        }
         const usage = (result as { totalUsage?: { inputTokens?: number; outputTokens?: number } }).totalUsage;
         recordAiUsage({
           service: 'llm',
@@ -167,6 +223,7 @@ export async function POST(req: Request) {
     const screenshots: string[] = [];
     const proofLinks: string[] = [];
     const toolsUsed: string[] = [];
+    const deliverables: WebCopilotDeliverable[] = [];
     let memoriesUpdated = false;
     let nextLastItem = session.lastItem;
     let nextWorkspaceId = activeWorkspaceId;
@@ -179,9 +236,44 @@ export async function POST(req: Request) {
 
         if (
           tr.toolName === 'rememberMemory' ||
-          tr.toolName === 'forgetMemory'
+          tr.toolName === 'forgetMemory' ||
+          tr.toolName === 'updateProjectKnowledge' ||
+          tr.toolName === 'manageSkillMd'
         ) {
           memoriesUpdated = true;
+        }
+
+        if (tr.toolName === 'deliverOutput' && output.deliverable === true && Array.isArray(output.items)) {
+          for (const rawItem of output.items) {
+            if (!rawItem || typeof rawItem !== 'object') continue;
+            const item = rawItem as WebCopilotDeliverable;
+            if (item.kind === 'image' && Array.isArray(item.imageUrls)) {
+              for (const u of item.imageUrls) {
+                if (typeof u === 'string' && /^https?:\/\//i.test(u)) screenshots.push(u);
+              }
+            }
+            deliverables.push(item);
+          }
+        }
+
+        if (
+          (tr.toolName === 'delegateToSocialAnalyticsAgent' ||
+            tr.toolName === 'delegateToSocialPageManagerAgent' ||
+            tr.toolName === 'openAllPlatformsForMonitoring') &&
+          output.ok === true
+        ) {
+          if (Array.isArray(output.screenshots)) {
+            for (const u of output.screenshots) {
+              if (typeof u === 'string' && /^https?:\/\//i.test(u)) screenshots.push(u);
+            }
+          }
+          if (Array.isArray(output.deliverables)) {
+            for (const rawItem of output.deliverables) {
+              if (rawItem && typeof rawItem === 'object') {
+                deliverables.push(rawItem as WebCopilotDeliverable);
+              }
+            }
+          }
         }
 
         if (
@@ -275,6 +367,7 @@ export async function POST(req: Request) {
       ...(uniqueScreenshots.length > 0 ? { screenshots: uniqueScreenshots } : {}),
       ...(uniqueLinks.length > 0 ? { proofLinks: uniqueLinks } : {}),
       ...(uniqueTools.length > 0 ? { toolsUsed: uniqueTools } : {}),
+      ...(deliverables.length > 0 ? { deliverables } : {}),
       ...(nextWorkspaceId ? { workspaceId: nextWorkspaceId } : {}),
       createdAt: new Date().toISOString()
     };
@@ -294,6 +387,7 @@ export async function POST(req: Request) {
       screenshots: uniqueScreenshots,
       proofLinks: uniqueLinks,
       toolsUsed: uniqueTools,
+      deliverables,
       memoriesUpdated,
       stagedMedia: nextSession.stagedMedia,
       activeWorkspaceId: nextSession.activeWorkspaceId,

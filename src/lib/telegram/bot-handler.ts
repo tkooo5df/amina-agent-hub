@@ -622,6 +622,28 @@ async function sendTelegramAudio(
   await callTelegramApi('sendAudio', formData, tokenOverride);
 }
 
+async function sendTelegramDocument(
+  chatId: number,
+  filename: string,
+  content: string,
+  caption?: string,
+  replyToMessageId?: number,
+  tokenOverride?: string
+): Promise<void> {
+  const formData = new FormData();
+  formData.append('chat_id', String(chatId));
+  if (replyToMessageId) {
+    formData.append('reply_to_message_id', String(replyToMessageId));
+  }
+  if (caption) {
+    formData.append('caption', caption.slice(0, 1000));
+  }
+  const cleanName = filename.replace(/[^a-zA-Z0-9._-]/g, '_') || 'output.txt';
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  formData.append('document', blob, cleanName);
+  await callTelegramApi('sendDocument', formData, tokenOverride);
+}
+
 async function downloadTelegramFileById(
   fileId: string,
   fileSize?: number,
@@ -839,6 +861,9 @@ async function executeAdminTurn(params: {
       const previewLinkLines: string[] = [];
       const previewButtons: Array<Array<{ text: string; url: string }>> = [];
       const resultPhotoUrls: string[] = [];
+      const deliverableTexts: Array<{ title?: string; text: string }> = [];
+      const deliverableDocs: Array<{ filename: string; text: string; title?: string }> = [];
+      let deliverableReplyMode: 'auto' | 'voice_and_text' | 'text_only' | 'voice_only' = 'auto';
       let requestedUsageTab: UsageTab | null = null;
 
       // Update persistent memory based on executed tool outputs
@@ -849,6 +874,38 @@ async function executeAdminTurn(params: {
 
           if (tr.toolName === 'showUsageDashboard' && output.showUsageMenu === true) {
             requestedUsageTab = (output.tab as UsageTab) || 'overview';
+          } else if (tr.toolName === 'deliverOutput' && output.deliverable === true) {
+            const rm = output.replyMode;
+            if (rm === 'text_only' || rm === 'voice_and_text' || rm === 'voice_only') {
+              deliverableReplyMode = rm;
+            }
+            if (Array.isArray(output.items)) {
+              for (const rawItem of output.items) {
+                if (!rawItem || typeof rawItem !== 'object') continue;
+                const item = rawItem as {
+                  kind?: string;
+                  title?: string;
+                  text?: string;
+                  imageUrls?: string[];
+                  filename?: string;
+                };
+                if (item.kind === 'image' && Array.isArray(item.imageUrls)) {
+                  for (const u of item.imageUrls) {
+                    if (typeof u === 'string' && /^https?:\/\//i.test(u)) {
+                      resultPhotoUrls.push(u);
+                    }
+                  }
+                } else if (item.kind === 'text' && typeof item.text === 'string' && item.text.trim()) {
+                  deliverableTexts.push({ title: item.title, text: item.text.trim() });
+                } else if (item.kind === 'document' && typeof item.text === 'string' && item.text.trim()) {
+                  deliverableDocs.push({
+                    filename: item.filename || 'deliverable.md',
+                    text: item.text,
+                    title: item.title
+                  });
+                }
+              }
+            }
           } else if (tr.toolName === 'createAdminListing' || tr.toolName === 'updateAdminListing') {
             if (tr.toolName === 'createAdminListing') {
               updatedPhotos = [];
@@ -921,7 +978,14 @@ async function executeAdminTurn(params: {
             tr.toolName === 'fbliveGoogleFlowAndMontage' ||
             tr.toolName === 'fbliveWhatsAppControl' ||
             tr.toolName === 'fbliveMobileDeviceControl' ||
-            tr.toolName === 'fbliveRawApi'
+            tr.toolName === 'fbliveRawApi' ||
+            tr.toolName === 'openPlatformAnalyticsDashboard' ||
+            tr.toolName === 'delegateToSocialAnalyticsAgent' ||
+            tr.toolName === 'openAllPlatformsForMonitoring' ||
+            tr.toolName === 'checkPlatformNotificationsAndComments' ||
+            tr.toolName === 'replyToSocialCommentInBrowser' ||
+            tr.toolName === 'prepareOrEditPlatformBio' ||
+            tr.toolName === 'delegateToSocialPageManagerAgent'
           ) {
             if (
               tr.toolName === 'publishToFacebookGroups' ||
@@ -932,6 +996,40 @@ async function executeAdminTurn(params: {
             const shot = output.proofScreenshotUrl || output.screenshotUrl;
             if (typeof shot === 'string' && /^https?:\/\//i.test(shot)) {
               resultPhotoUrls.push(shot);
+            }
+            if (Array.isArray(output.screenshots)) {
+              for (const s of output.screenshots) {
+                if (typeof s === 'string' && /^https?:\/\//i.test(s)) {
+                  resultPhotoUrls.push(s);
+                }
+              }
+            }
+            if (Array.isArray(output.deliverables)) {
+              for (const rawDel of output.deliverables) {
+                if (!rawDel || typeof rawDel !== 'object') continue;
+                const d = rawDel as {
+                  kind?: string;
+                  title?: string;
+                  text?: string;
+                  imageUrls?: string[];
+                  filename?: string;
+                };
+                if (d.kind === 'image' && Array.isArray(d.imageUrls)) {
+                  for (const u of d.imageUrls) {
+                    if (typeof u === 'string' && /^https?:\/\//i.test(u)) {
+                      resultPhotoUrls.push(u);
+                    }
+                  }
+                } else if (d.kind === 'text' && typeof d.text === 'string' && d.text.trim()) {
+                  deliverableTexts.push({ title: d.title, text: d.text.trim() });
+                } else if (d.kind === 'document' && typeof d.text === 'string' && d.text.trim()) {
+                  deliverableDocs.push({
+                    filename: d.filename || 'analytics-report.md',
+                    text: d.text,
+                    title: d.title
+                  });
+                }
+              }
             }
             if (Array.isArray(output.proofUrls)) {
               for (const u of output.proofUrls) {
@@ -994,7 +1092,50 @@ async function executeAdminTurn(params: {
         flushAiUsageToDb()
       ]);
 
-      if (session.voiceOnly) {
+      const wantsVoice =
+        deliverableReplyMode === 'text_only'
+          ? false
+          : deliverableReplyMode === 'voice_only' || deliverableReplyMode === 'voice_and_text'
+            ? true
+            : session.voiceOnly;
+
+      const sendDeliverablesHelper = async () => {
+        if (uniquePreviewPhotos.length > 0) {
+          await sendTelegramPhotoPreview(
+            params.chatId,
+            uniquePreviewPhotos,
+            updatedLastItem?.title
+              ? `معاينة الصور المحدثة: ${updatedLastItem.title}`
+              : undefined,
+            params.replyToMessageId,
+            token
+          );
+        }
+        for (const item of deliverableTexts) {
+          const fullText = item.title ? `${item.title}\n\n${item.text}` : item.text;
+          for (let offset = 0; offset < fullText.length; offset += 3900) {
+            await sendTelegramText(
+              params.chatId,
+              fullText.slice(offset, offset + 3900),
+              params.replyToMessageId,
+              undefined,
+              token
+            );
+          }
+        }
+        for (const doc of deliverableDocs) {
+          await sendTelegramDocument(
+            params.chatId,
+            doc.filename,
+            doc.text,
+            doc.title,
+            params.replyToMessageId,
+            token
+          ).catch((err) => console.warn('[telegram] document send warning:', safeErrorMessage(err)));
+        }
+      };
+
+      if (wantsVoice) {
         await callTelegramApi(
           'sendChatAction',
           {
@@ -1006,24 +1147,21 @@ async function executeAdminTurn(params: {
 
         const replyLocale = detectLanguageFromText(rawReply);
         try {
+          const spokenInput =
+            rawReply.length > 420 && deliverableTexts.length === 0
+              ? `${rawReply.slice(0, 260)}... النص الكامل راهو لتحت البوس أمين.`
+              : rawReply;
           const { buffer, mimeType } = await synthesizeSpeechWithGemini({
-            text: rawReply,
+            text: spokenInput,
             locale: replyLocale
           });
           await sendTelegramAudio(params.chatId, buffer, mimeType, params.replyToMessageId, token);
           console.log(
-            `[telegram:${botKey}] tx chat=${params.chatId} mode=voiceOnly mime=${mimeType} bytes=${buffer.length} locale=${replyLocale}`
+            `[telegram:${botKey}] tx chat=${params.chatId} mode=voice mime=${mimeType} bytes=${buffer.length} locale=${replyLocale}`
           );
-          if (uniquePreviewPhotos.length > 0) {
-            await sendTelegramPhotoPreview(
-              params.chatId,
-              uniquePreviewPhotos,
-              updatedLastItem?.title
-                ? `معاينة الصور المحدثة: ${updatedLastItem.title}`
-                : 'معاينة الصور التي تم جلبها/إعدادها',
-              params.replyToMessageId,
-              token
-            );
+          await sendDeliverablesHelper();
+          if (rawReply.length > 420 && deliverableTexts.length === 0) {
+            await sendTelegramText(params.chatId, telegramText, params.replyToMessageId, undefined, token);
           }
           if (uniqueLinkLines.length > 0) {
             await sendTelegramText(
@@ -1046,15 +1184,7 @@ async function executeAdminTurn(params: {
           }
         } catch (ttsErr) {
           console.warn('[telegram] TTS fallback to text:', safeErrorMessage(ttsErr));
-          if (uniquePreviewPhotos.length > 0) {
-            await sendTelegramPhotoPreview(
-              params.chatId,
-              uniquePreviewPhotos,
-              undefined,
-              params.replyToMessageId,
-              token
-            );
-          }
+          await sendDeliverablesHelper();
           const fallbackMsg =
             uniqueLinkLines.length > 0
               ? `${telegramText}\n\n${uniqueLinkLines.join('\n')}`
@@ -1072,19 +1202,11 @@ async function executeAdminTurn(params: {
           }
         }
       } else {
+        await sendDeliverablesHelper();
         const msg =
           uniqueLinkLines.length > 0
             ? `${telegramText}\n\n${uniqueLinkLines.join('\n')}`
             : telegramText;
-        if (uniquePreviewPhotos.length > 0) {
-          await sendTelegramPhotoPreview(
-            params.chatId,
-            uniquePreviewPhotos,
-            undefined,
-            params.replyToMessageId,
-            token
-          );
-        }
         await sendTelegramText(
           params.chatId,
           msg,

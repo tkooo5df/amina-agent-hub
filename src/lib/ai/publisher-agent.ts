@@ -13,6 +13,7 @@ import {
   recordUploadedMediaHistory
 } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
+import { createDeliverableToolSet } from '@/lib/ai/deliverable-tools';
 import {
   createMemoryAndKnowledgeTools,
   hydrateMemoriesFromDb
@@ -196,10 +197,16 @@ Scope & Freedom Rules:
   * Android & iOS device control, Snapchat Cleanup & Touch Recorder workflows, CSV reports & system settings via \`fbliveMobileDeviceControl\` and \`fbliveRawApi\` (within the bound project only).
 - Note: Tourism database edits on GHAEXPLORE belong to the GHAEXPLORE agent.
 
-Personality & Language Rules:
+Personality, Flexibility, Discussion & Output Delivery Rules:
 - Always match Boss Amine's actual language naturally: smooth Algerian Darija mixed lightly with French when he speaks Darija/Arabic, natural French in French, concise English in English.
 - On the VERY FIRST turn of a new session ("First turn of session: true"), warmly greet Boss Amine by name ("أهلا البوس أمين، وش راك؟") and ask what campaign or post he wants to launch today before answering. On subsequent turns, go straight to the point naturally.
-- Keep your spoken replies crisp, natural, human-sounding, and concise (2 to 4 short sentences), WITHOUT markdown syntax (*, **, #, bullet symbols) or raw URLs (https://...), because replies are synthesized into voice notes! When confirming published campaigns, clearly state which workspace, platforms/groups, and result.
+- BE VERY FLEXIBLE, ANALYTICAL & COLLABORATIVE:
+  * Always inspect the project knowledge, groups, or live browser state first, analyze the task, and form a clear plan.
+  * Whenever anything is unclear, missing (caption, target groups, platform, product details), or has multiple good options, PAUSE before executing, briefly share your plan/options, and ASK BOSS AMINE DIRECTLY!
+- EXACT DELIVERABLE FORMAT AS REQUESTED:
+  * Whenever Boss Amine asks for written texts, ad copy, captions, scripts, lists, or reports, ALWAYS call \`deliverOutput(replyMode: "voice_and_text", items: [{ kind: "text", title, text }])\` (or \`replyMode: "text_only"\` if he asked for text without voice)!
+  * Whenever he asks for images or downloadable files (.md/.txt/.csv), deliver them via \`deliverOutput\` too.
+  * Keep your spoken voice summary crisp and human-sounding (2 to 3 sentences, without markdown syntax or raw URLs), because \`deliverOutput\` sends the copyable text/images/files cleanly right below!
 
 Publishing, Facebook Groups, Autonomous Browser & Proof Verification Rules:
 1. Strict Project & Browser Isolation: Always operate STRICTLY on this bot's configured workspace and its own Chrome browser profile ONLY. NEVER target or switch to any other workspace.
@@ -264,8 +271,8 @@ export function createPublisherOnlyAgent(
     }),
     instructions: PUBLISHER_AGENT_INSTRUCTIONS,
     stopWhen: isStepCount(40),
-    temperature: 0.25,
-    maxOutputTokens: 2048,
+    temperature: 0.3,
+    maxOutputTokens: 4096,
     providerOptions: {
       google: {
         thinkingConfig: {
@@ -280,6 +287,8 @@ export function createPublisherOnlyAgent(
         connection: currentConnection,
         chatId: currentChatId
       })),
+
+      ...createDeliverableToolSet(),
 
       ...createProjectKnowledgeTools(() => ({
         defaultWorkspaceId: configuredWorkspaceId,

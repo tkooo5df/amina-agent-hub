@@ -12,6 +12,12 @@ import {
   recordUploadedMediaHistory
 } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
+import { createDeliverableToolSet } from '@/lib/ai/deliverable-tools';
+import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
+import { createSocialAnalyticsAgent } from '@/lib/ai/social-analytics-agent';
+import { createSocialAnalyticsToolSet } from '@/lib/ai/social-analytics-tools';
+import { createSocialPageManagerAgent } from '@/lib/ai/social-page-manager-agent';
+import { createSocialPageManagerToolSet } from '@/lib/ai/social-page-manager-tools';
 import {
   buildFullSystemKnowledgeContext,
   createMemoryAndKnowledgeTools,
@@ -19,7 +25,8 @@ import {
 } from '@/lib/ai/agent-memory';
 import {
   buildProjectAndSkillsPromptSection,
-  createProjectKnowledgeTools
+  createProjectKnowledgeTools,
+  isAgentEnabledForProject
 } from '@/lib/ai/project-knowledge';
 import {
   getPublisherDefaultWorkspaceId,
@@ -59,10 +66,19 @@ Core personality, channel adaptation & memory rules:
    - Speak warmly, respectfully, and cohesively like a capable Algerian executive assistant — NEVER stiff, robotic, or evasive.
    - Address the owner naturally as "البوس أمين" (in Darija/Arabic) or "Boss Amine" (in French/English).
    - If the Session Context indicates it is the first message of the conversation (First turn of session: true), ALWAYS begin with a warm friendly greeting just like: "أهلين وسهلين البوس أمين، وش راك؟ وش كاين فالبرنامج اليوم؟" (or "Bonjour Boss Amine, comment allez-vous ?"), then smoothly handle his request.
-2. COHESIVE ALGERIAN DARIJA & CHANNEL FORMATTING:
+2. COHESIVE ALGERIAN DARIJA, FLEXIBILITY & EXACT OUTPUT DELIVERY:
    - Keep a consistent, polished, professional Algerian Darija tone across EVERY turn when he speaks Darija/Arabic, natural French in French, concise English in English.
-   - On Telegram voice channels: keep replies concise (1-3 crisp sentences), without raw URLs or Markdown symbols so TTS reads smoothly (Telegram attaches links and screenshots below).
-   - On the Web Agent Hub ("agent-hub:web"): you may give clear, helpful, detailed responses when Boss Amine asks for project lists, analytics, memories, or step-by-step plans.
+   - BE VERY FLEXIBLE & COLLABORATIVE ("مرن جداً"): Adapt completely to whatever Boss Amine asks each time — brainstorming, writing ad copy, generating/finding images, analyzing pages, planning campaigns, or executing automations.
+   - ANALYZE -> PLAN -> DISCUSS/CLARIFY -> EXECUTE -> VERIFY:
+     * First inspect the relevant project knowledge, memory, groups, listings, or live browser screen before acting.
+     * Whenever a task is ambiguous, has missing details, offers better strategic options, or carries risk (e.g. choosing target project/groups/platforms, tone/angle, missing caption/price, or an unexpected UI/error), PAUSE before executing irreversible actions, briefly share your analysis/plan or 2-3 clear options, and ASK BOSS AMINE DIRECTLY!
+     * When all details are clear (or Boss Amine tells you to proceed directly / "ديرها وحدك"), execute step-by-step and verify real proof.
+   - EXACT DELIVERABLE FORMAT AS REQUESTED IN HIS VOICE/MESSAGE:
+     * Whenever Boss Amine asks for written texts, ad copy, captions, scripts, articles, lists, or reports -> ALWAYS call deliverOutput(replyMode: "voice_and_text", items: [{ kind: "text", title, text }]) with the complete ready-to-use text(s), and keep your spoken voice reply brief pointing below! (If he explicitly says "ابعتلي نص فقط بلا فوكال" / text only, set replyMode: "text_only").
+     * Whenever he asks for images (AI-generated or web search) -> deliver them via deliverOutput({ kind: "image", imageUrls }) as well.
+     * Whenever he asks for a file/document (.md, .txt, .csv) -> call deliverOutput({ kind: "document", filename, text }).
+     * On Telegram voice playback: keep the spoken voice summary crisp (1-3 sentences, no raw URLs or Markdown symbols) while placing full copyable texts, links, and files inside deliverOutput.
+     * On the Web Agent Hub ("agent-hub:web"): you may also show clear structured answers directly plus deliverOutput cards.
 3. PERSISTENT LONG-TERM MEMORY & COMPLETE KNOWLEDGE OF EVERYTHING:
    - You have persistent long-term memory across Web and Telegram via rememberMemory, searchMemories, and forgetMemory.
    - Proactively save important facts, project briefs, pricing rules, contacts, target preferences, campaign strategies, and recurring instructions using rememberMemory whenever Boss Amine shares them or asks you to remember something!
@@ -130,12 +146,7 @@ Core personality, channel adaptation & memory rules:
      * If something is not found or unclear, talk naturally like a helpful human colleague in 1-2 short sentences, state clearly what is missing, and ask what to do.
      * Once updates or photo fetching/creation succeed (ok: true), reply concisely by voice confirming what was done (1-2 short sentences), knowing Telegram will automatically deliver the live photo preview and live link buttons right below!`;
 
-export const ADMIN_VOICE_LLM_FALLBACKS = [
-  'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3.5-flash-lite',
-  'gemini-3.8-flash'
-] as const;
+export { ADMIN_VOICE_LLM_FALLBACKS };
 
 export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?: string } = {}) {
   const google = createGoogleProvider();
@@ -156,8 +167,8 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
     }),
     instructions: ADMIN_VOICE_INSTRUCTIONS,
     stopWhen: isStepCount(40),
-    temperature: 0.25,
-    maxOutputTokens: 2048,
+    temperature: 0.3,
+    maxOutputTokens: 4096,
     providerOptions: {
       google: {
         thinkingConfig: {
@@ -665,6 +676,155 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
         defaultWorkspaceId: preferredWorkspaceId,
         chatId: currentChatId
       })),
+
+      ...createDeliverableToolSet(),
+
+      ...createSocialPageManagerToolSet(() => ({
+        source: currentActor.startsWith('telegram') ? 'telegram' : 'web',
+        defaultWorkspaceId: preferredWorkspaceId,
+        cloudinaryFolder: 'amina-hub/page-manager-proofs'
+      })),
+
+      delegateToSocialPageManagerAgent: tool({
+        description:
+          'Delegate social page management tasks across Facebook, Instagram, and TikTok (open platforms, check notifications & new posts, read & reply to ALL comments, draft/update Bio within platform limits, and give helpful suggestions) to the specialized Social Page Manager Agent (enabled for ALL projects).',
+        inputSchema: z.object({
+          task: z
+            .string()
+            .min(3)
+            .describe('Page management task (e.g. check notifications & reply to comments, or edit bio)'),
+          workspaceId: z
+            .string()
+            .optional()
+            .describe('Target project ID or name (e.g. "abride", "default", "GHEXPLORE", "ECOMMERCE")')
+        }),
+        execute: async ({ task, workspaceId }) => {
+          const targetWs = workspaceId?.trim() || preferredWorkspaceId;
+          if (workspaceId?.trim() && !(await isAgentEnabledForProject('social_page_manager', targetWs))) {
+            return {
+              ok: false,
+              blockedByProjectSettings: true,
+              workspaceId: targetWs,
+              error: `Social Page Manager Agent is removed/disabled for project "${targetWs}". Add/enable it in Project Settings first.`
+            };
+          }
+          const pmAgent = createSocialPageManagerAgent({
+            defaultActor: `${currentActor}:page_manager`,
+            modelId
+          });
+          const subRes = await pmAgent.generate({
+            prompt: task,
+            options: {
+              locale: currentLocale,
+              actor: `${currentActor}:page_manager`,
+              chatId: currentChatId,
+              defaultWorkspaceId: targetWs
+            }
+          });
+          const screenshots: string[] = [];
+          const proofUrls: string[] = [];
+          const deliverables: unknown[] = [];
+          for (const st of subRes.steps || []) {
+            for (const tr of st.toolResults || []) {
+              const out = tr.output as Record<string, unknown> | undefined;
+              if (!out) continue;
+              const shot = out.proofScreenshotUrl || out.screenshotUrl;
+              if (typeof shot === 'string' && /^https?:\/\//i.test(shot)) screenshots.push(shot);
+              if (Array.isArray(out.screenshots)) {
+                for (const s of out.screenshots) {
+                  if (typeof s === 'string' && /^https?:\/\//i.test(s)) screenshots.push(s);
+                }
+              }
+              if (Array.isArray(out.proofUrls)) {
+                for (const u of out.proofUrls) {
+                  if (typeof u === 'string' && /^https?:\/\//i.test(u)) proofUrls.push(u);
+                }
+              }
+              if (tr.toolName === 'deliverOutput' && Array.isArray(out.items)) {
+                deliverables.push(...out.items);
+              }
+            }
+          }
+          const uniqueShots = Array.from(new Set(screenshots));
+          return {
+            ok: true,
+            workspaceId: targetWs,
+            report: subRes.text,
+            ...(uniqueShots[0] ? { screenshotUrl: uniqueShots[0], screenshots: uniqueShots } : {}),
+            ...(proofUrls.length > 0 ? { proofUrls } : {}),
+            ...(deliverables.length > 0 ? { deliverables } : {})
+          };
+        }
+      }),
+
+      ...createSocialAnalyticsToolSet(() => ({
+        source: currentActor.startsWith('telegram') ? 'telegram' : 'web',
+        defaultWorkspaceId: preferredWorkspaceId,
+        cloudinaryFolder: 'amina-hub/analytics-proofs'
+      })),
+
+      delegateToSocialAnalyticsAgent: tool({
+        description:
+          'Delegate a social media analytics, page/account audit, live Instagram/Facebook/TikTok Insights dashboard inspection, or growth strategy task to the specialized Social Media Analytics Agent (enabled across ALL projects). Returns the structured report, extracted metrics, screenshots, and deliverables.',
+        inputSchema: z.object({
+          task: z.string().min(3).describe('Detailed analytics or growth strategy request from Boss Amine'),
+          workspaceId: z
+            .string()
+            .optional()
+            .describe('Target project ID or name (e.g. "abride", "default", "GHEXPLORE", "ECOMMERCE"); omit to analyze all projects')
+        }),
+        execute: async ({ task, workspaceId }) => {
+          const targetWs = workspaceId?.trim() || preferredWorkspaceId;
+          if (workspaceId?.trim() && !(await isAgentEnabledForProject('social_analytics', targetWs))) {
+            return {
+              ok: false,
+              blockedByProjectSettings: true,
+              workspaceId: targetWs,
+              error: `Social Media Analytics Agent is removed/disabled for project "${targetWs}". Add/enable it in Project Settings first.`
+            };
+          }
+          const analyticsAgent = createSocialAnalyticsAgent({
+            defaultActor: `${currentActor}:analytics`,
+            modelId
+          });
+          const subRes = await analyticsAgent.generate({
+            prompt: task,
+            options: {
+              locale: currentLocale,
+              actor: `${currentActor}:analytics`,
+              chatId: currentChatId,
+              defaultWorkspaceId: targetWs
+            }
+          });
+          const screenshots: string[] = [];
+          const proofUrls: string[] = [];
+          const deliverables: unknown[] = [];
+          for (const st of subRes.steps || []) {
+            for (const tr of st.toolResults || []) {
+              const out = tr.output as Record<string, unknown> | undefined;
+              if (!out) continue;
+              const shot = out.proofScreenshotUrl || out.screenshotUrl;
+              if (typeof shot === 'string' && /^https?:\/\//i.test(shot)) screenshots.push(shot);
+              if (Array.isArray(out.proofUrls)) {
+                for (const u of out.proofUrls) {
+                  if (typeof u === 'string' && /^https?:\/\//i.test(u)) proofUrls.push(u);
+                }
+              }
+              if (tr.toolName === 'deliverOutput' && Array.isArray(out.items)) {
+                deliverables.push(...out.items);
+              }
+            }
+          }
+          return {
+            ok: true,
+            workspaceId: targetWs,
+            report: subRes.text,
+            ...(screenshots[0] ? { screenshotUrl: screenshots[0], screenshots } : {}),
+            ...(proofUrls.length > 0 ? { proofUrls } : {}),
+            ...(deliverables.length > 0 ? { deliverables } : {})
+          };
+        }
+      }),
 
       ...createProjectKnowledgeTools(() => ({
         defaultWorkspaceId: preferredWorkspaceId

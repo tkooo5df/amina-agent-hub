@@ -29,6 +29,10 @@ import {
   hydrateProjectKnowledge,
   syncProjectProfilesWithWorkspaces
 } from '@/lib/ai/project-knowledge';
+import { SOCIAL_ANALYTICS_AGENT_INSTRUCTIONS } from '@/lib/ai/social-analytics-agent';
+import { getAllProjectsSocialAnalytics } from '@/lib/ai/social-analytics-tools';
+import { SOCIAL_PAGE_MANAGER_INSTRUCTIONS } from '@/lib/ai/social-page-manager-agent';
+import { getAgentAutomationSnapshot } from '@/lib/ai/agent-automation';
 
 export interface LiveProbeResult {
   id: string;
@@ -361,6 +365,20 @@ export async function getHubOverviewSnapshot() {
       : 'http://localhost:3001')
   ).replace(/\/+$/, '');
 
+  const [socialAnalyticsSummary, agentAutomations] = await Promise.all([
+    getAllProjectsSocialAnalytics().catch(() => ({
+      ok: false,
+      projectsCount: 0,
+      projects: [] as Awaited<ReturnType<typeof getAllProjectsSocialAnalytics>>['projects']
+    })),
+    getAgentAutomationSnapshot().catch(() => ({
+      agents: [],
+      tasks: [],
+      runLogs: [],
+      updatedAt: new Date().toISOString()
+    }))
+  ]);
+
   return {
     generatedAt: new Date().toISOString(),
     hubUrl,
@@ -434,6 +452,10 @@ export async function getHubOverviewSnapshot() {
     memories,
     coreInstructions: ADMIN_VOICE_INSTRUCTIONS,
     publisherBotInstructions: PUBLISHER_AGENT_INSTRUCTIONS,
+    socialAnalyticsInstructions: SOCIAL_ANALYTICS_AGENT_INSTRUCTIONS,
+    socialPageManagerInstructions: SOCIAL_PAGE_MANAGER_INSTRUCTIONS,
+    socialAnalytics: socialAnalyticsSummary,
+    agentAutomations,
     customGlobalInstructions: knowledgeStore.customGlobalInstructions,
     projectProfiles: Object.values(knowledgeStore.projects),
     skills: knowledgeStore.skills,

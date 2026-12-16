@@ -24,6 +24,7 @@ pnpm-debug.log*
 .data/ai-usage.json
 .data/agent-memory.json
 .data/project-knowledge.json
+.data/agent-automations.json
 .data/web-copilot-session.json
 .data/telegram-*.json
 tsconfig.tsbuildinfo

@@ -6,8 +6,11 @@ import {
   deleteSkillDoc,
   hydrateProjectKnowledge,
   saveCustomGlobalInstructions,
+  setProjectAgentMembership,
   upsertProjectProfile,
-  upsertSkillDoc
+  upsertSkillDoc,
+  type ProjectAgentId,
+  type ProjectAgentSetting
 } from '@/lib/ai/project-knowledge';
 
 export const dynamic = 'force-dynamic';
@@ -38,9 +41,16 @@ export async function POST(req: Request) {
   }
 
   let body: {
-    action?: 'save_global_instructions' | 'save_project_profile' | 'save_skill' | 'toggle_skill';
+    action?:
+      | 'save_global_instructions'
+      | 'save_project_profile'
+      | 'toggle_project_agent'
+      | 'save_skill'
+      | 'toggle_skill';
     customGlobalInstructions?: string;
     workspaceId?: string;
+    agentId?: ProjectAgentId;
+    notes?: string;
     name?: string;
     description?: string;
     domainUrl?: string;
@@ -51,6 +61,8 @@ export async function POST(req: Request) {
     publishingRules?: string;
     memorySummary?: string;
     customInstructions?: string;
+    enabledAgents?: ProjectAgentId[];
+    agentSettings?: Partial<Record<ProjectAgentId, ProjectAgentSetting>>;
     skillId?: string;
     slug?: string;
     scope?: 'global' | 'project';
@@ -74,6 +86,29 @@ export async function POST(req: Request) {
     });
   }
 
+  if (body.action === 'toggle_project_agent') {
+    const wsId = (body.workspaceId || '').trim();
+    const agentId = body.agentId;
+    if (!wsId || !agentId) {
+      return NextResponse.json(
+        { ok: false, error: 'workspaceId and agentId are required' },
+        { status: 400 }
+      );
+    }
+    const project = await setProjectAgentMembership({
+      workspaceId: wsId,
+      agentId,
+      enabled: Boolean(body.enabled),
+      notes: body.notes
+    });
+    const store = await hydrateProjectKnowledge();
+    return NextResponse.json({
+      ok: true,
+      project,
+      projectProfiles: Object.values(store.projects)
+    });
+  }
+
   if (body.action === 'save_project_profile') {
     const wsId = (body.workspaceId || '').trim();
     if (!wsId) {
@@ -90,7 +125,9 @@ export async function POST(req: Request) {
       productsOrServices: body.productsOrServices,
       publishingRules: body.publishingRules,
       memorySummary: body.memorySummary,
-      customInstructions: body.customInstructions
+      customInstructions: body.customInstructions,
+      enabledAgents: body.enabledAgents,
+      agentSettings: body.agentSettings
     });
     const store = await hydrateProjectKnowledge();
     return NextResponse.json({

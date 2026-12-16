@@ -9,6 +9,25 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import type { PublisherWorkspaceInfo } from '@/lib/ai/publisher-client';
 import type { Json } from '@/types/shared';
 
+export type ProjectAgentId =
+  | 'amina'
+  | 'social_page_manager'
+  | 'social_analytics'
+  | 'publisher_bot';
+
+export const ALL_PROJECT_AGENT_IDS: ProjectAgentId[] = [
+  'amina',
+  'social_page_manager',
+  'social_analytics',
+  'publisher_bot'
+];
+
+export interface ProjectAgentSetting {
+  enabled: boolean;
+  notes?: string;
+  updatedAt?: string;
+}
+
 export interface ProjectProfile {
   workspaceId: string;
   name: string;
@@ -21,6 +40,8 @@ export interface ProjectProfile {
   publishingRules: string;
   memorySummary: string;
   customInstructions: string;
+  enabledAgents: ProjectAgentId[];
+  agentSettings: Partial<Record<ProjectAgentId, ProjectAgentSetting>>;
   updatedAt: string;
 }
 
@@ -61,7 +82,10 @@ const KNOWLEDGE_FILE_PATH = path.resolve(
 );
 const DB_KNOWLEDGE_KEY = 'agent_hub_project_knowledge';
 
-const DEFAULT_SEED_PROJECTS: Record<string, Omit<ProjectProfile, 'updatedAt'>> = {
+const DEFAULT_SEED_PROJECTS: Record<
+  string,
+  Omit<ProjectProfile, 'updatedAt' | 'enabledAgents' | 'agentSettings'>
+> = {
   default: {
     workspaceId: 'default',
     name: 'abride',
@@ -115,11 +139,68 @@ const DEFAULT_SEED_PROJECTS: Record<string, Omit<ProjectProfile, 'updatedAt'>> =
 
 let knowledgeCache: ProjectKnowledgeStoreData | null = null;
 
+function isValidProjectAgentId(val: unknown): val is ProjectAgentId {
+  return (
+    val === 'amina' ||
+    val === 'social_page_manager' ||
+    val === 'social_analytics' ||
+    val === 'publisher_bot'
+  );
+}
+
+function buildNormalizedAgentState(
+  rawEnabled: unknown,
+  rawSettings: unknown,
+  fallbackAgents: ProjectAgentId[] = ALL_PROJECT_AGENT_IDS,
+  fallbackSettings: Partial<Record<ProjectAgentId, ProjectAgentSetting>> = {}
+): {
+  enabledAgents: ProjectAgentId[];
+  agentSettings: Partial<Record<ProjectAgentId, ProjectAgentSetting>>;
+} {
+  const enabledAgents = Array.isArray(rawEnabled)
+    ? Array.from(new Set(rawEnabled.filter(isValidProjectAgentId)))
+    : [...fallbackAgents];
+
+  const srcSettings =
+    rawSettings && typeof rawSettings === 'object'
+      ? (rawSettings as Record<string, unknown>)
+      : {};
+  const agentSettings: Partial<Record<ProjectAgentId, ProjectAgentSetting>> = {};
+
+  for (const agId of ALL_PROJECT_AGENT_IDS) {
+    const prev = fallbackSettings[agId];
+    const incoming =
+      srcSettings[agId] && typeof srcSettings[agId] === 'object'
+        ? (srcSettings[agId] as Partial<ProjectAgentSetting>)
+        : undefined;
+    const isEnabled = enabledAgents.includes(agId);
+    const notes =
+      incoming?.notes !== undefined
+        ? String(incoming.notes).trim()
+        : prev?.notes;
+    agentSettings[agId] = {
+      enabled: isEnabled,
+      ...(notes ? { notes } : {}),
+      ...(incoming?.updatedAt || prev?.updatedAt
+        ? { updatedAt: String(incoming?.updatedAt || prev?.updatedAt) }
+        : {})
+    };
+  }
+
+  return { enabledAgents, agentSettings };
+}
+
 function createInitialStore(): ProjectKnowledgeStoreData {
   const now = new Date().toISOString();
   const projects: Record<string, ProjectProfile> = {};
   for (const [id, seed] of Object.entries(DEFAULT_SEED_PROJECTS)) {
-    projects[id] = { ...seed, updatedAt: now };
+    const { enabledAgents, agentSettings } = buildNormalizedAgentState(undefined, undefined);
+    projects[id] = {
+      ...seed,
+      enabledAgents,
+      agentSettings,
+      updatedAt: now
+    };
   }
   return {
     customGlobalInstructions: '',
@@ -139,6 +220,12 @@ function normalizeStore(raw: Partial<ProjectKnowledgeStoreData> | null | undefin
       const cleanId = String(p.workspaceId || id).trim();
       if (!cleanId) continue;
       const existing = projects[cleanId];
+      const { enabledAgents, agentSettings } = buildNormalizedAgentState(
+        p.enabledAgents,
+        p.agentSettings,
+        existing?.enabledAgents || ALL_PROJECT_AGENT_IDS,
+        existing?.agentSettings || {}
+      );
       projects[cleanId] = {
         workspaceId: cleanId,
         name: String(p.name || existing?.name || cleanId),
@@ -151,6 +238,8 @@ function normalizeStore(raw: Partial<ProjectKnowledgeStoreData> | null | undefin
         publishingRules: String(p.publishingRules ?? existing?.publishingRules ?? ''),
         memorySummary: String(p.memorySummary ?? existing?.memorySummary ?? ''),
         customInstructions: String(p.customInstructions ?? existing?.customInstructions ?? ''),
+        enabledAgents,
+        agentSettings,
         updatedAt: String(p.updatedAt || existing?.updatedAt || base.updatedAt)
       };
     }
@@ -269,6 +358,7 @@ export async function syncProjectProfilesWithWorkspaces(
   for (const ws of workspaces) {
     if (!ws.id) continue;
     if (!nextProjects[ws.id]) {
+      const { enabledAgents, agentSettings } = buildNormalizedAgentState(undefined, undefined);
       nextProjects[ws.id] = {
         workspaceId: ws.id,
         name: ws.name || ws.id,
@@ -281,6 +371,8 @@ export async function syncProjectProfilesWithWorkspaces(
         publishingRules: '',
         memorySummary: ws.description || `مشروع ${ws.name || ws.id} على FBLIVE.`,
         customInstructions: '',
+        enabledAgents,
+        agentSettings,
         updatedAt: now
       };
       changed = true;
@@ -323,11 +415,19 @@ export async function upsertProjectProfile(input: {
   publishingRules?: string;
   memorySummary?: string;
   customInstructions?: string;
+  enabledAgents?: ProjectAgentId[];
+  agentSettings?: Partial<Record<ProjectAgentId, ProjectAgentSetting>>;
 }): Promise<ProjectProfile> {
   const store = await hydrateProjectKnowledge();
   const wsId = input.workspaceId.trim();
   const existing = store.projects[wsId];
   const now = new Date().toISOString();
+  const { enabledAgents, agentSettings } = buildNormalizedAgentState(
+    input.enabledAgents,
+    input.agentSettings,
+    existing?.enabledAgents || ALL_PROJECT_AGENT_IDS,
+    existing?.agentSettings || {}
+  );
 
   const updated: ProjectProfile = {
     workspaceId: wsId,
@@ -353,6 +453,8 @@ export async function upsertProjectProfile(input: {
       input.customInstructions !== undefined
         ? input.customInstructions.trim()
         : existing?.customInstructions || '',
+    enabledAgents,
+    agentSettings,
     updatedAt: now
   };
 
@@ -364,6 +466,58 @@ export async function upsertProjectProfile(input: {
     }
   });
   return updated;
+}
+
+export async function setProjectAgentMembership(input: {
+  workspaceId: string;
+  agentId: ProjectAgentId;
+  enabled: boolean;
+  notes?: string;
+}): Promise<ProjectProfile> {
+  const existing = await getProjectProfile(input.workspaceId);
+  const wsId = existing?.workspaceId || input.workspaceId.trim();
+  const currentEnabled = new Set<ProjectAgentId>(
+    existing?.enabledAgents || ALL_PROJECT_AGENT_IDS
+  );
+  if (input.enabled) {
+    currentEnabled.add(input.agentId);
+  } else {
+    currentEnabled.delete(input.agentId);
+  }
+  const now = new Date().toISOString();
+  const nextSettings: Partial<Record<ProjectAgentId, ProjectAgentSetting>> = {
+    ...(existing?.agentSettings || {}),
+    [input.agentId]: {
+      ...(existing?.agentSettings?.[input.agentId] || {}),
+      enabled: input.enabled,
+      ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
+      updatedAt: now
+    }
+  };
+  return upsertProjectProfile({
+    workspaceId: wsId,
+    name: existing?.name || wsId,
+    enabledAgents: Array.from(currentEnabled),
+    agentSettings: nextSettings
+  });
+}
+
+export async function isAgentEnabledForProject(
+  agentId: ProjectAgentId,
+  workspaceIdOrName?: string
+): Promise<boolean> {
+  const target = (workspaceIdOrName || '').trim();
+  if (!target) return true;
+  const profile = await getProjectProfile(target);
+  if (!profile) return true;
+  return profile.enabledAgents.includes(agentId);
+}
+
+export async function getEnabledProjectIdsForAgent(agentId: ProjectAgentId): Promise<string[]> {
+  const store = await hydrateProjectKnowledge();
+  return Object.values(store.projects)
+    .filter((p) => p.enabledAgents.includes(agentId))
+    .map((p) => p.workspaceId);
 }
 
 export async function saveCustomGlobalInstructions(instructions: string): Promise<string> {
@@ -474,6 +628,15 @@ export function formatProjectProfileLines(p: ProjectProfile, skills: AgentSkillD
   if (p.productsOrServices) lines.push(`- Products / Services: ${p.productsOrServices}`);
   if (p.contacts) lines.push(`- Contacts: ${p.contacts}`);
   if (p.publishingRules) lines.push(`- Publishing Rules: ${p.publishingRules}`);
+  lines.push(
+    `- Enabled Agents: ${p.enabledAgents.length > 0 ? p.enabledAgents.join(', ') : 'NONE (all agents removed)'}`
+  );
+  for (const agId of p.enabledAgents) {
+    const note = p.agentSettings?.[agId]?.notes;
+    if (note) {
+      lines.push(`- Agent [${agId}] Note: ${note}`);
+    }
+  }
   if (p.memorySummary) lines.push(`- Project Memory: ${p.memorySummary}`);
   if (p.customInstructions) lines.push(`- Project Instructions: ${p.customInstructions}`);
   const projSkills = skills.filter((s) => s.enabled && s.scope === 'project' && s.workspaceId === p.workspaceId);

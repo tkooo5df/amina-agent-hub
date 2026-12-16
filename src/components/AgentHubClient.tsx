@@ -2,11 +2,14 @@
 
 import React, { useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Activity,
+  BarChart3,
   Bot,
   Brain,
+  CalendarClock,
   CheckCircle2,
   Cpu,
   ExternalLink,
@@ -46,6 +49,7 @@ type TabKey = 'overview' | 'models' | 'sites' | 'memory' | 'copilot';
 type MemoryItem = HubData['memories'][number];
 type ProjectProfileItem = HubData['projectProfiles'][number];
 type SkillDocItem = HubData['skills'][number];
+type DeliverableItem = NonNullable<HubData['copilotSession']['turns'][number]['deliverables']>[number];
 
 interface CopilotTurn {
   id: string;
@@ -55,6 +59,7 @@ interface CopilotTurn {
   screenshots?: string[];
   proofLinks?: string[];
   toolsUsed?: string[];
+  deliverables?: DeliverableItem[];
   workspaceId?: string;
   audioUrl?: string;
 }
@@ -225,6 +230,10 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
   const [globalInstrFeedback, setGlobalInstrFeedback] = useState('');
   const [showCoreInstructions, setShowCoreInstructions] = useState(true);
   const [showPublisherInstructions, setShowPublisherInstructions] = useState(false);
+  const [showSocialAnalyticsInstructions, setShowSocialAnalyticsInstructions] = useState(false);
+  const [showPageManagerInstructions, setShowPageManagerInstructions] = useState(false);
+  const [socialAnalytics, setSocialAnalytics] = useState(initialData.socialAnalytics);
+  const [refreshingAnalytics, setRefreshingAnalytics] = useState(false);
 
   const [projectProfiles, setProjectProfiles] = useState<ProjectProfileItem[]>(
     initialData.projectProfiles || []
@@ -249,6 +258,8 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
         publishingRules: '',
         memorySummary: '',
         customInstructions: '',
+        enabledAgents: ['amina', 'social_page_manager', 'social_analytics', 'publisher_bot'],
+        agentSettings: {},
         updatedAt: ''
       },
     [projectProfiles, selectedProjWsId]
@@ -277,6 +288,7 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
       screenshots: turn.screenshots,
       proofLinks: turn.proofLinks,
       toolsUsed: turn.toolsUsed,
+      deliverables: turn.deliverables,
       workspaceId: turn.workspaceId
     }))
   );
@@ -286,6 +298,9 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
   const [copilotWorkspaceId, setCopilotWorkspaceId] = useState<string>(
     initialData.copilotSession?.activeWorkspaceId || ''
   );
+  const [copilotAgentId, setCopilotAgentId] = useState<
+    'amina' | 'social_page_manager' | 'social_analytics'
+  >('amina');
   const [autoVoiceReply, setAutoVoiceReply] = useState(true);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [chatInput, setChatInput] = useState('');
@@ -466,9 +481,33 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
         if (typeof body.data.customGlobalInstructions === 'string') {
           setCustomGlobalInstructions(body.data.customGlobalInstructions);
         }
+        if (body.data.socialAnalytics) {
+          setSocialAnalytics(body.data.socialAnalytics);
+        }
       }
     } finally {
       setRefreshing(false);
+    }
+  }
+
+  async function handleRefreshSocialAnalytics() {
+    setRefreshingAnalytics(true);
+    try {
+      const res = await fetch('/api/hub/analytics/social', { cache: 'no-store' });
+      const body = (await res.json()) as {
+        ok?: boolean;
+        projectsCount?: number;
+        projects?: HubData['socialAnalytics']['projects'];
+      };
+      if (body.ok && Array.isArray(body.projects)) {
+        setSocialAnalytics({
+          ok: true,
+          projectsCount: body.projectsCount ?? body.projects.length,
+          projects: body.projects
+        });
+      }
+    } finally {
+      setRefreshingAnalytics(false);
     }
   }
 
@@ -591,8 +630,40 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
         publishingRules: '',
         memorySummary: '',
         customInstructions: '',
+        enabledAgents: ['amina', 'social_page_manager', 'social_analytics', 'publisher_bot'],
+        agentSettings: {},
         updatedAt: ''
       });
+    }
+  }
+
+  async function handleToggleProjectAgent(
+    workspaceId: string,
+    agentId: 'amina' | 'social_page_manager' | 'social_analytics' | 'publisher_bot',
+    enabled: boolean
+  ) {
+    const res = await fetch('/api/hub/knowledge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'toggle_project_agent',
+        workspaceId,
+        agentId,
+        enabled
+      })
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      project?: ProjectProfileItem;
+      projectProfiles?: ProjectProfileItem[];
+    };
+    if (body.ok) {
+      if (Array.isArray(body.projectProfiles)) {
+        setProjectProfiles(body.projectProfiles);
+      }
+      if (body.project && body.project.workspaceId === projForm.workspaceId) {
+        setProjForm(body.project);
+      }
     }
   }
 
@@ -801,6 +872,7 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
           text: clean,
           locale,
           activeWorkspaceId: copilotWorkspaceId,
+          agentId: copilotAgentId,
           mediaUrls: stagedMedia
         })
       });
@@ -810,6 +882,7 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
         screenshots?: string[];
         proofLinks?: string[];
         toolsUsed?: string[];
+        deliverables?: DeliverableItem[];
         stagedMedia?: string[];
         activeWorkspaceId?: string;
         turns?: CopilotTurn[];
@@ -854,6 +927,7 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
             screenshots: body.screenshots,
             proofLinks: body.proofLinks,
             toolsUsed: body.toolsUsed,
+            deliverables: body.deliverables,
             audioUrl
           }
         ]);
@@ -964,6 +1038,14 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
 
           {/* Header Controls */}
           <div className="flex items-center gap-2 shrink-0">
+            <Link
+              href="/agents"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[var(--brand-teal-soft)] border border-[var(--brand-teal)]/40 text-xs font-semibold text-[var(--brand-teal-strong)] hover:bg-[var(--brand-teal-strong)] hover:text-white transition-colors"
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span>{t.agentsPageBtn}</span>
+            </Link>
+
             <button
               type="button"
               onClick={handleRefresh}
@@ -1493,6 +1575,16 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                       chain: data.modelChains.llm.join(' -> ')
                     },
                     {
+                      name: 'Social Page Manager Agent (All Projects)',
+                      role: 'Opens Facebook, Instagram & TikTok every 2h -> checks notifications & new posts -> reads & replies to ALL comments -> edits Bio & gives helpful suggestions',
+                      chain: data.modelChains.llm.join(' -> ')
+                    },
+                    {
+                      name: 'Social Media Analytics Agent (All Projects)',
+                      role: 'Multi-project Facebook, Instagram & TikTok page/account analyst with live Insights browser access & growth tips',
+                      chain: data.modelChains.llm.join(' -> ')
+                    },
+                    {
                       name: 'Voice Synthesis Pipeline',
                       role: 'Gemini Amina Aoede -> ElevenLabs Jessica (eleven_v3) -> Edge / Multi-chunk MP3',
                       chain: data.modelChains.tts.join(' -> ')
@@ -1851,6 +1943,51 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                             </button>
                           </div>
                         )}
+
+                        {(() => {
+                          const wsProfile = projectProfiles.find((p) => p.workspaceId === ws.id);
+                          const enabledSet = new Set(
+                            wsProfile?.enabledAgents || [
+                              'amina',
+                              'social_page_manager',
+                              'social_analytics',
+                              'publisher_bot'
+                            ]
+                          );
+                          const agentList = [
+                            ['amina', t.agentAminaLabel],
+                            ['social_page_manager', t.agentPageManagerLabel],
+                            ['social_analytics', t.agentSocialAnalyticsLabel],
+                            ['publisher_bot', 'Publisher Bot']
+                          ] as const;
+                          return (
+                            <div className="pt-2 border-t border-[var(--line)] space-y-1.5">
+                              <p className="text-[11px] font-semibold text-[var(--brand-navy)]">
+                                {t.projAgentsTitle}:
+                              </p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {agentList.map(([agId, agLabel]) => {
+                                  const active = enabledSet.has(agId);
+                                  return (
+                                    <button
+                                      key={agId}
+                                      type="button"
+                                      onClick={() => void handleToggleProjectAgent(ws.id, agId, !active)}
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                        active
+                                          ? 'bg-[var(--brand-teal-soft)] border-[var(--brand-teal)] text-[var(--brand-teal-strong)]'
+                                          : 'bg-[var(--canvas)] border-[var(--line)] text-[var(--ink-3)] line-through opacity-75 hover:opacity-100'
+                                      }`}
+                                    >
+                                      <span>{active ? '✓' : '+'}</span>
+                                      <span>{agLabel}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     ))}
                   </div>
@@ -2252,6 +2389,66 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                       className="w-full p-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
                     />
                   </div>
+
+                  <div className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3.5 space-y-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[var(--brand-navy)]">
+                        {t.projAgentsTitle} ({projForm.name})
+                      </p>
+                      <p className="text-[11px] text-[var(--ink-2)]">{t.projAgentsSub}</p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {(
+                        [
+                          ['amina', t.agentAminaLabel],
+                          ['social_page_manager', t.agentPageManagerLabel],
+                          ['social_analytics', t.agentSocialAnalyticsLabel],
+                          ['publisher_bot', 'Publisher Bot']
+                        ] as const
+                      ).map(([agId, agLabel]) => {
+                        const enabled = (
+                          projForm.enabledAgents || [
+                            'amina',
+                            'social_page_manager',
+                            'social_analytics',
+                            'publisher_bot'
+                          ]
+                        ).includes(agId);
+                        return (
+                          <button
+                            key={agId}
+                            type="button"
+                            onClick={() => {
+                              const current = new Set(
+                                projForm.enabledAgents || [
+                                  'amina',
+                                  'social_page_manager',
+                                  'social_analytics',
+                                  'publisher_bot'
+                                ]
+                              );
+                              if (enabled) current.delete(agId);
+                              else current.add(agId);
+                              setProjForm({
+                                ...projForm,
+                                enabledAgents: Array.from(current)
+                              });
+                            }}
+                            className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                              enabled
+                                ? 'bg-[var(--brand-teal-soft)] border-[var(--brand-teal)] text-[var(--brand-teal-strong)]'
+                                : 'bg-[var(--canvas)] border-[var(--line)] text-[var(--ink-2)]'
+                            }`}
+                          >
+                            <span className="truncate">{agLabel}</span>
+                            <span className="text-[10px]">
+                              {enabled ? t.projAgentAdded : t.projAgentRemoved}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
                 <div className="space-y-3 flex flex-col">
@@ -2523,6 +2720,44 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                 )}
               </div>
 
+              <div className="border-t border-[var(--line)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowSocialAnalyticsInstructions((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-navy)]"
+                >
+                  {showSocialAnalyticsInstructions ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  <span>{t.socialAnalyticsInstructionsTitle}</span>
+                </button>
+                {showSocialAnalyticsInstructions && (
+                  <pre
+                    dir="ltr"
+                    className="mt-2 rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-4 text-[11px] text-[var(--ink)] whitespace-pre-wrap font-mono max-h-60 overflow-y-auto leading-relaxed"
+                  >
+                    {data.socialAnalyticsInstructions}
+                  </pre>
+                )}
+              </div>
+
+              <div className="border-t border-[var(--line)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowPageManagerInstructions((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-navy)]"
+                >
+                  {showPageManagerInstructions ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                  <span>{t.pageManagerInstructionsTitle}</span>
+                </button>
+                {showPageManagerInstructions && (
+                  <pre
+                    dir="ltr"
+                    className="mt-2 rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-4 text-[11px] text-[var(--ink)] whitespace-pre-wrap font-mono max-h-60 overflow-y-auto leading-relaxed"
+                  >
+                    {data.socialPageManagerInstructions}
+                  </pre>
+                )}
+              </div>
+
               <form onSubmit={handleSaveGlobalInstructions} className="space-y-2.5 pt-2 border-t border-[var(--line)]">
                 <label className="block text-xs font-semibold text-[var(--brand-navy)]">
                   {t.customGlobalInstructionsLabel}
@@ -2734,6 +2969,21 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
 
                 <div className="flex flex-wrap items-center gap-2">
                   <select
+                    value={copilotAgentId}
+                    onChange={(e) =>
+                      setCopilotAgentId(
+                        e.target.value as 'amina' | 'social_page_manager' | 'social_analytics'
+                      )
+                    }
+                    aria-label={t.copilotAgentLabel}
+                    className="h-9 px-2.5 rounded-xl border border-[var(--brand-teal)] bg-[var(--brand-teal-soft)] text-xs font-semibold text-[var(--brand-teal-strong)]"
+                  >
+                    <option value="amina">{t.agentAminaLabel}</option>
+                    <option value="social_page_manager">{t.agentPageManagerLabel}</option>
+                    <option value="social_analytics">{t.agentSocialAnalyticsLabel}</option>
+                  </select>
+
+                  <select
                     value={copilotWorkspaceId}
                     onChange={(e) => setCopilotWorkspaceId(e.target.value)}
                     aria-label={t.copilotWorkspaceScope}
@@ -2772,6 +3022,157 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                   </button>
                 </div>
               </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 border-b border-[var(--line)] bg-[var(--canvas-2)]/60 px-2 rounded-b-xl">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('social_analytics');
+                      void sendCopilotMessage(
+                        copilotWorkspaceId
+                          ? `حلل حسابات وصفحات المشروع (${copilotWorkspaceId}) وأعطني الأرقام والنصائح العملية`
+                          : 'حلل كل المشاريع وأرقام السوشل ميديا لكل مشروع وأعطني أهم النصائح والتحسينات'
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[var(--brand-teal-soft)] text-[var(--brand-teal-strong)] border border-[var(--brand-teal)]/30 text-[11px] font-semibold hover:bg-[var(--brand-teal)] hover:text-white transition-colors disabled:opacity-45"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    <span>{t.socialAnalyticsQuickAnalyze}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('social_page_manager');
+                      void sendCopilotMessage(
+                        'افتح الآن فيسبوك وإنستغرام وتيكتوك، توجه إلى الإشعارات، وإذا وجد منشور جديد أو تعليقات اقرأها كلها ورد عليها ثم أعطني الملخص والاقتراحات المساعدة'
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--brand-teal)]/35 bg-[var(--brand-teal-soft)] hover:bg-[var(--brand-teal)] hover:text-white text-[11px] font-semibold text-[var(--brand-teal-strong)] disabled:opacity-45"
+                  >
+                    {t.pageManagerCheckBtn}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('social_page_manager');
+                      void sendCopilotMessage(
+                        'افحص البايو الحالي في صفحات فيسبوك وإنستغرام وتيكتوك واقترح تعديلات أفضل ثم انتظر موافقتي أو طبّقها'
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-[11px] font-medium text-[var(--ink)] disabled:opacity-45"
+                  >
+                    {t.pageManagerBioBtn}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('social_page_manager');
+                      void sendCopilotMessage(
+                        'أعطني اقتراحات مساعدة لتحسين التفاعل والردود في الصفحات بناءً على ذاكرة المشروع والتعليقات الأخيرة'
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-[11px] font-medium text-[var(--ink)] disabled:opacity-45"
+                  >
+                    {t.pageManagerTipsBtn}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('social_analytics');
+                      void sendCopilotMessage(
+                        'افتح لوحة تحليلات إنستغرام (Instagram Insights) وحلل الأرقام والتفاعل الظاهرة وأرسل لي التقرير ولقطة الشاشة'
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-[11px] font-medium text-[var(--ink)] disabled:opacity-45"
+                  >
+                    {t.socialAnalyticsOpenIg}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('social_analytics');
+                      void sendCopilotMessage(
+                        'افتح لوحة تحليلات Meta Business Suite (Facebook & Instagram Insights) وحلل الوصول والتفاعل وأعطني نصائح'
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-[11px] font-medium text-[var(--ink)] disabled:opacity-45"
+                  >
+                    {t.socialAnalyticsOpenFb}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('social_analytics');
+                      void sendCopilotMessage(
+                        'افتح لوحة تحليلات TikTok Analytics وحلل المشاهدات والتفاعل وأعطني نصائح لتحسين الأداء'
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-[11px] font-medium text-[var(--ink)] disabled:opacity-45"
+                  >
+                    {t.socialAnalyticsOpenTt}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshSocialAnalytics()}
+                  disabled={refreshingAnalytics}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--canvas)] text-[11px] font-semibold text-[var(--brand-navy)] disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${refreshingAnalytics ? 'animate-spin' : ''}`} />
+                  <span>{t.socialAnalyticsRefreshBtn}</span>
+                </button>
+              </div>
+
+              {socialAnalytics && socialAnalytics.projects.length > 0 && (
+                <div className="py-2.5 border-b border-[var(--line)]">
+                  <div className="flex items-center justify-between mb-1.5 px-1">
+                    <span className="text-[11px] font-semibold text-[var(--brand-navy)] flex items-center gap-1.5">
+                      <BarChart3 className="w-3.5 h-3.5 text-[var(--brand-teal)]" />
+                      <span>{t.socialAnalyticsTitle}</span>
+                    </span>
+                    <span className="text-[10px] text-[var(--ink-3)]">
+                      {socialAnalytics.projectsCount} projects
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {socialAnalytics.projects.slice(0, 6).map((proj) => (
+                      <button
+                        key={proj.workspaceId}
+                        type="button"
+                        onClick={() => {
+                          setCopilotWorkspaceId(proj.workspaceId);
+                          setCopilotAgentId('social_analytics');
+                        }}
+                        className={`text-start rounded-xl border p-2.5 transition-colors ${
+                          copilotWorkspaceId === proj.workspaceId
+                            ? 'border-[var(--brand-teal)] bg-[var(--brand-teal-soft)]/50'
+                            : 'border-[var(--line)] bg-[var(--canvas-2)] hover:border-[var(--brand-teal)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-semibold text-[var(--brand-navy)] truncate">
+                            {proj.workspaceName}
+                          </span>
+                          <span className="text-[10px] font-mono text-[var(--brand-teal-strong)]" dir="ltr">
+                            {proj.social.successRatePct}%
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-[var(--ink-2)] mt-1" dir="ltr">
+                          FB {proj.groups.selected}/{proj.groups.total} · Q:{proj.social.queuedMediaCount} · Pub:{proj.social.publishedCount}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="flex-1 overflow-y-auto py-4 space-y-3 max-h-[460px]">
                 {turns.length === 0 ? (
@@ -2812,6 +3213,58 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                       )}
 
                       <p className="whitespace-pre-wrap leading-relaxed">{turn.text}</p>
+
+                      {turn.deliverables && turn.deliverables.length > 0 && (
+                        <div className="space-y-2 pt-1">
+                          {turn.deliverables.map((deliv, dIdx) => {
+                            if (deliv.kind === 'text' && deliv.text) {
+                              return (
+                                <div
+                                  key={dIdx}
+                                  className="rounded-xl border border-[var(--brand-teal)]/40 bg-[var(--canvas)] p-3 space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-semibold text-[var(--brand-navy)]">
+                                      {deliv.title || 'Text Deliverable'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => void navigator.clipboard?.writeText(deliv.text || '')}
+                                      className="px-2 py-0.5 rounded-md border border-[var(--line)] bg-[var(--canvas-2)] text-[10px] font-semibold text-[var(--brand-teal-strong)]"
+                                    >
+                                      Copy
+                                    </button>
+                                  </div>
+                                  <pre className="whitespace-pre-wrap text-xs text-[var(--ink)] font-sans leading-relaxed">
+                                    {deliv.text}
+                                  </pre>
+                                </div>
+                              );
+                            }
+                            if (deliv.kind === 'document' && deliv.text) {
+                              const fname = deliv.filename || 'deliverable.md';
+                              return (
+                                <div
+                                  key={dIdx}
+                                  className="rounded-xl border border-[var(--line)] bg-[var(--canvas)] p-3 flex items-center justify-between gap-2"
+                                >
+                                  <span className="text-xs font-mono text-[var(--brand-navy)] truncate" dir="ltr">
+                                    {fname}
+                                  </span>
+                                  <a
+                                    href={`data:text/plain;charset=utf-8,${encodeURIComponent(deliv.text)}`}
+                                    download={fname}
+                                    className="px-2.5 py-1 rounded-lg bg-[var(--brand-navy)] text-white text-[11px] font-semibold shrink-0"
+                                  >
+                                    Download
+                                  </a>
+                                </div>
+                              );
+                            }
+                            return null;
+                          })}
+                        </div>
+                      )}
 
                       {turn.toolsUsed && turn.toolsUsed.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-1" dir="ltr">

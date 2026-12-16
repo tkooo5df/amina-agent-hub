@@ -49,6 +49,14 @@ export interface AgentMemoryEntry {
   updatedAt: string;
 }
 
+export interface WebCopilotDeliverable {
+  kind: 'text' | 'image' | 'document';
+  title?: string;
+  text?: string;
+  imageUrls?: string[];
+  filename?: string;
+}
+
 export interface WebCopilotTurn {
   id: string;
   role: 'user' | 'assistant';
@@ -57,6 +65,7 @@ export interface WebCopilotTurn {
   screenshots?: string[];
   proofLinks?: string[];
   toolsUsed?: string[];
+  deliverables?: WebCopilotDeliverable[];
   workspaceId?: string;
   createdAt: string;
 }

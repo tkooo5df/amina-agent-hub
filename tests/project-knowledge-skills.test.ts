@@ -3,14 +3,19 @@ import {
   buildProjectAndSkillsPromptSection,
   createProjectKnowledgeTools,
   deleteSkillDoc,
+  getEnabledProjectIdsForAgent,
   getProjectProfile,
+  isAgentEnabledForProject,
   listSkillDocs,
   resetProjectKnowledgeCacheForTests,
   saveCustomGlobalInstructions,
+  setProjectAgentMembership,
   syncProjectProfilesWithWorkspaces,
   upsertProjectProfile,
   upsertSkillDoc
 } from '@/lib/ai/project-knowledge';
+import { createSocialAnalyticsToolSet } from '@/lib/ai/social-analytics-tools';
+import { openPlatformSweepInBrowser } from '@/lib/ai/social-page-manager-tools';
 
 describe('Per-Project Memory, Project Instructions & SKILL.md Extensions', () => {
   beforeEach(() => {
@@ -104,5 +109,62 @@ describe('Per-Project Memory, Project Instructions & SKILL.md Extensions', () =>
     expect(upRes.ok).toBe(true);
     expect(upRes.skill.scope).toBe('project');
     expect(upRes.skill.workspaceId).toBe('default');
+  });
+
+  it('allows adding or removing any agent per project and enforces project membership across tools', async () => {
+    // By default all agents are enabled for seeded projects
+    expect(await isAgentEnabledForProject('social_page_manager', 'abride')).toBe(true);
+    expect(await isAgentEnabledForProject('social_analytics', 'ECOMMERCE')).toBe(true);
+
+    // Remove social_page_manager from abride (default) and social_analytics from ECOMMERCE
+    await setProjectAgentMembership({
+      workspaceId: 'default',
+      agentId: 'social_page_manager',
+      enabled: false,
+      notes: 'Temporarily paused page manager on abride'
+    });
+    await setProjectAgentMembership({
+      workspaceId: 'ws_1795293458024_91bbab',
+      agentId: 'social_analytics',
+      enabled: false
+    });
+
+    expect(await isAgentEnabledForProject('social_page_manager', 'abride')).toBe(false);
+    expect(await isAgentEnabledForProject('social_page_manager', 'GHEXPLORE')).toBe(true);
+    expect(await isAgentEnabledForProject('social_analytics', 'ECOMMERCE')).toBe(false);
+
+    const enabledPmIds = await getEnabledProjectIdsForAgent('social_page_manager');
+    expect(enabledPmIds).not.toContain('default');
+    expect(enabledPmIds).toContain('ws_1795215650945_4666a1');
+
+    // Enforce block when running disabled Page Manager or Analytics tool on removed project
+    const blockedPm = await openPlatformSweepInBrowser({
+      workspaceId: 'abride',
+      platforms: ['facebook']
+    });
+    expect(blockedPm.ok).toBe(false);
+    expect((blockedPm as { blockedByProjectSettings?: boolean }).blockedByProjectSettings).toBe(true);
+
+    const analyticsTools = createSocialAnalyticsToolSet(() => ({
+      source: 'web',
+      defaultWorkspaceId: 'ws_1795293458024_91bbab'
+    }));
+    const blockedAnalytics = (await analyticsTools.getProjectSocialAnalytics.execute!(
+      { workspaceId: 'ECOMMERCE', refreshFirst: false },
+      { toolCallId: 'tc_blocked', messages: [] }
+    )) as { ok: boolean; blockedByProjectSettings?: boolean };
+    expect(blockedAnalytics.ok).toBe(false);
+    expect(blockedAnalytics.blockedByProjectSettings).toBe(true);
+
+    // Re-add social_page_manager back to abride
+    await setProjectAgentMembership({
+      workspaceId: 'default',
+      agentId: 'social_page_manager',
+      enabled: true
+    });
+    expect(await isAgentEnabledForProject('social_page_manager', 'abride')).toBe(true);
+
+    const prompt = await buildProjectAndSkillsPromptSection({ activeWorkspaceId: 'default' });
+    expect(prompt).toContain('Enabled Agents: amina, social_analytics, publisher_bot, social_page_manager');
   });
 });
