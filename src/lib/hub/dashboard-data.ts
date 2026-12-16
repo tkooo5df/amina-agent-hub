@@ -19,6 +19,11 @@ import {
   getRecentUploadedMediaHistory,
   hydrateTelegramSessionFromDb
 } from '@/lib/telegram/session-store';
+import {
+  hydrateMemoriesFromDb,
+  hydrateWebCopilotSession,
+  type WorkspaceKnowledgeSummary
+} from '@/lib/ai/agent-memory';
 
 export interface LiveProbeResult {
   id: string;
@@ -229,9 +234,12 @@ export async function getHubOverviewSnapshot() {
     publisherLive,
     abrideLive,
     publisherWorkspacesRes,
+    mainWorkspacesRes,
     cloudMediaRes,
     sessionHydrated,
-    publisherBotSession
+    publisherBotSession,
+    memories,
+    copilotSession
   ] = await Promise.all([
     fetchTourismHubOverview('ar'),
     getElevenLabsCredits(),
@@ -249,12 +257,76 @@ export async function getHubOverviewSnapshot() {
       error: e instanceof Error ? e.message : String(e)
     })),
     getPublisherWorkspaces(abrideConn).catch(() => ({ ok: false as const, status: 0, error: 'Offline' })),
+    getPublisherWorkspaces().catch(() => ({ ok: false as const, status: 0, error: 'Offline' })),
     listRecentCloudinaryMedia('ghaexplore/telegram', 12),
     primaryChatId ? hydrateTelegramSessionFromDb(primaryChatId) : Promise.resolve(null),
     primaryChatId
       ? hydrateTelegramSessionFromDb(primaryChatId, 'abride_publisher')
-      : Promise.resolve(null)
+      : Promise.resolve(null),
+    hydrateMemoriesFromDb(),
+    hydrateWebCopilotSession()
   ]);
+
+  const rawAllWs = mainWorkspacesRes.ok
+    ? mainWorkspacesRes.data.workspaces || []
+    : publisherWorkspacesRes.ok
+      ? publisherWorkspacesRes.data.workspaces || []
+      : [];
+  const activeMainWsId = mainWorkspacesRes.ok ? mainWorkspacesRes.data.activeWorkspaceId || '' : '';
+
+  const allWorkspaces: WorkspaceKnowledgeSummary[] = await Promise.all(
+    rawAllWs.slice(0, 12).map(async (ws) => {
+      const st = await getPublisherStatus(ws.id).catch((e) => ({
+        ok: false as const,
+        status: 0,
+        error: e instanceof Error ? e.message : String(e)
+      }));
+      if (!st.ok) {
+        return {
+          id: ws.id,
+          name: ws.name,
+          description: ws.description,
+          color: ws.color,
+          reachable: false,
+          isActiveWorkspace: ws.id === activeMainWsId,
+          runtimeStatus: 'offline',
+          groupsCount: 0,
+          selectedGroups: 0,
+          commentTemplates: 0,
+          socialMediaQueued: 0,
+          groupCategories: {},
+          facebookLoggedIn: false,
+          socialAuth: {},
+          recentSocialHistory: [],
+          recentGroupPosts: [],
+          error: st.error
+        };
+      }
+      return {
+        id: ws.id,
+        name: ws.name,
+        description: ws.description,
+        color: ws.color,
+        reachable: true,
+        isActiveWorkspace: ws.id === activeMainWsId,
+        runtimeStatus: st.data.runtime.status || 'idle',
+        groupsCount: st.data.counts.groups,
+        selectedGroups: st.data.counts.selectedGroups,
+        commentTemplates: st.data.counts.commentTemplates,
+        socialMediaQueued: st.data.counts.socialMedia,
+        groupCategories: st.data.groupCategories || {},
+        facebookLoggedIn: Boolean((st.data.runtime as { loggedIn?: boolean }).loggedIn),
+        socialAuth: st.data.runtime.socialAuth || {},
+        recentSocialHistory: (st.data.recentSocialHistory || []).slice(0, 5),
+        recentGroupPosts: (st.data.recentGroupPosts || []).slice(0, 5).map((g) => ({
+          groupName: g.groupName,
+          postUrl: g.postUrl,
+          status: g.status,
+          publishedAt: g.publishedAt
+        }))
+      };
+    })
+  );
 
   const emptyCount = { total: 0, published: 0, draft: 0 };
   const tourismBaseUrl = getTourismSiteBaseUrl();
@@ -349,6 +421,14 @@ export async function getHubOverviewSnapshot() {
     publisher: {
       ...publisherConfig,
       live: formatPublisherLiveSummary(publisherLive, publisherConfig.workspaceId)
+    },
+    allWorkspaces,
+    memories,
+    copilotSession: {
+      turns: copilotSession.turns,
+      stagedMedia: copilotSession.stagedMedia,
+      activeWorkspaceId: copilotSession.activeWorkspaceId,
+      summary: copilotSession.summary
     },
     recentMedia: recentMedia.slice(0, 12),
     auditLogs: tourismOverview.auditLogs || []

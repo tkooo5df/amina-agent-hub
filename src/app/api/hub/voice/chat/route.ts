@@ -1,10 +1,41 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { convertToModelMessages, type UIMessage } from 'ai';
+import { convertToModelMessages, type ModelMessage, type UIMessage } from 'ai';
 import { ADMIN_VOICE_LLM_FALLBACKS, createAdminVoiceAgent } from '@/lib/ai/admin-voice';
+import {
+  hydrateMemoriesFromDb,
+  hydrateWebCopilotSession,
+  resetWebCopilotSession,
+  saveWebCopilotSession,
+  type WebCopilotTurn
+} from '@/lib/ai/agent-memory';
 import { flushAiUsageToDb, hydrateAiUsageFromDb, recordAiUsage } from '@/lib/ai/usage-tracker';
 import { requireHubAuth } from '@/lib/auth/hub-auth';
+import type { AdminCreatableKind } from '@/types/shared';
 
 export const maxDuration = 120;
+
+export async function GET() {
+  try {
+    await requireHubAuth();
+  } catch {
+    return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const session = await hydrateWebCopilotSession();
+  return NextResponse.json({ ok: true, session });
+}
+
+export async function DELETE() {
+  try {
+    await requireHubAuth();
+  } catch {
+    return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const session = await resetWebCopilotSession();
+  return NextResponse.json({ ok: true, session });
+}
 
 export async function POST(req: Request) {
   try {
@@ -15,19 +46,77 @@ export async function POST(req: Request) {
 
   try {
     const body = (await req.json()) as {
+      text?: string;
       messages?: UIMessage[];
       locale?: 'ar' | 'fr' | 'en';
+      activeWorkspaceId?: string;
+      mediaUrls?: string[];
+      reset?: boolean;
     };
 
-    const messages = Array.isArray(body.messages) ? body.messages : [];
-    const locale = body.locale === 'fr' || body.locale === 'en' ? body.locale : 'ar';
-
-    if (messages.length === 0) {
-      return NextResponse.json({ error: 'Messages required' }, { status: 400 });
+    if (body.reset) {
+      const session = await resetWebCopilotSession();
+      return NextResponse.json({ ok: true, session });
     }
 
-    await hydrateAiUsageFromDb();
-    const modelMessages = await convertToModelMessages(messages);
+    const locale = body.locale === 'fr' || body.locale === 'en' ? body.locale : 'ar';
+
+    await Promise.all([hydrateAiUsageFromDb(), hydrateMemoriesFromDb()]);
+    const session = await hydrateWebCopilotSession();
+
+    const incomingMedia = Array.isArray(body.mediaUrls)
+      ? body.mediaUrls.filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u))
+      : [];
+    let stagedMedia = Array.from(new Set([...session.stagedMedia, ...incomingMedia]));
+    const activeWorkspaceId =
+      body.activeWorkspaceId !== undefined
+        ? body.activeWorkspaceId.trim()
+        : session.activeWorkspaceId;
+
+    let userPromptText = (body.text || '').trim();
+    let modelMessages: ModelMessage[] = [];
+
+    if (userPromptText) {
+      const promptWithMedia =
+        incomingMedia.length > 0
+          ? `${userPromptText}\n[Uploaded media URLs (${incomingMedia.length}): ${incomingMedia.join(', ')}]`
+          : userPromptText;
+      modelMessages = [
+        ...session.modelHistory,
+        { role: 'user', content: promptWithMedia }
+      ];
+    } else if (Array.isArray(body.messages) && body.messages.length > 0) {
+      modelMessages = await convertToModelMessages(body.messages);
+      const lastMsg = body.messages[body.messages.length - 1];
+      const textParts = (lastMsg?.parts || [])
+        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+        .map((p) => p.text);
+      userPromptText = textParts.join('\n').trim();
+    } else if (incomingMedia.length > 0) {
+      userPromptText = `تم رفع ${incomingMedia.length} ملف(ات) وسائط جديدة.`;
+      modelMessages = [
+        ...session.modelHistory,
+        {
+          role: 'user',
+          content: `تم إرفاق وسائط جديدة بدون وصف بعد (DO NOT publish yet unless Boss Amine says so — confirm receipt and ask for caption/destination!).\n[Uploaded media URLs (${stagedMedia.length}): ${stagedMedia.join(', ')}]`
+        }
+      ];
+    } else {
+      return NextResponse.json({ error: 'Text or messages required' }, { status: 400 });
+    }
+
+    const noteParts: string[] = [];
+    if (session.modelHistory.length === 0) {
+      noteParts.push('First turn of session: true');
+    }
+    if (stagedMedia.length > 0) {
+      noteParts.push(`Staged media URLs (${stagedMedia.length}): ${stagedMedia.join(', ')}`);
+    }
+    if (session.lastItem) {
+      noteParts.push(
+        `Last focused item: ${session.lastItem.kind} "${session.lastItem.title}" (id=${session.lastItem.id})`
+      );
+    }
 
     let result: Awaited<ReturnType<ReturnType<typeof createAdminVoiceAgent>['generate']>> | null = null;
     let lastErr: unknown = null;
@@ -40,7 +129,9 @@ export async function POST(req: Request) {
           messages: modelMessages,
           options: {
             locale,
-            actor: 'agent-hub:web'
+            actor: 'agent-hub:web',
+            defaultWorkspaceId: activeWorkspaceId || undefined,
+            sessionNote: noteParts.join(' | ') || undefined
           }
         });
         const usage = (result as { totalUsage?: { inputTokens?: number; outputTokens?: number } }).totalUsage;
@@ -71,10 +162,141 @@ export async function POST(req: Request) {
       throw lastErr || new Error('All Gemini models failed');
     }
 
+    const replyText = (result.text || '').trim() || 'تم تنفيذ الطلب.';
+    const screenshots: string[] = [];
+    const proofLinks: string[] = [];
+    const toolsUsed: string[] = [];
+    let memoriesUpdated = false;
+    let nextLastItem = session.lastItem;
+    let nextWorkspaceId = activeWorkspaceId;
+
+    for (const step of result.steps || []) {
+      for (const tr of step.toolResults || []) {
+        toolsUsed.push(tr.toolName);
+        const output = tr.output as Record<string, unknown> | undefined;
+        if (!output) continue;
+
+        if (
+          tr.toolName === 'rememberMemory' ||
+          tr.toolName === 'forgetMemory'
+        ) {
+          memoriesUpdated = true;
+        }
+
+        if (
+          tr.toolName === 'manageFbliveWorkspaceAndCampaign' &&
+          output.ok === true &&
+          typeof output.workspaceId === 'string' &&
+          output.workspaceId.trim()
+        ) {
+          nextWorkspaceId = output.workspaceId.trim();
+        }
+
+        if (
+          tr.toolName === 'publishToFacebookGroups' ||
+          tr.toolName === 'publishToSocialMedia' ||
+          tr.toolName === 'createAdminListing' ||
+          tr.toolName === 'addPhotosToListing'
+        ) {
+          if (output.ok === true) {
+            stagedMedia = [];
+          }
+        }
+
+        if (
+          (tr.toolName === 'searchWebImages' || tr.toolName === 'generateAiImages') &&
+          output.ok === true &&
+          Array.isArray(output.imageUrls)
+        ) {
+          for (const u of output.imageUrls) {
+            if (typeof u === 'string' && /^https?:\/\//i.test(u)) {
+              screenshots.push(u);
+              stagedMedia = Array.from(new Set([...stagedMedia, u]));
+            }
+          }
+        }
+
+        if (
+          (tr.toolName === 'createAdminListing' || tr.toolName === 'updateAdminListing') &&
+          output.ok === true
+        ) {
+          nextLastItem = {
+            kind: output.kind as AdminCreatableKind,
+            id: String(output.id || ''),
+            slug: String(output.slug || ''),
+            title: String(output.title || '')
+          };
+          if (typeof output.publicPreviewUrl === 'string') proofLinks.push(output.publicPreviewUrl);
+          if (typeof output.adminPreviewUrl === 'string') proofLinks.push(output.adminPreviewUrl);
+          if (Array.isArray(output.imageUrls)) {
+            for (const u of output.imageUrls) {
+              if (typeof u === 'string' && /^https?:\/\//i.test(u)) screenshots.push(u);
+            }
+          }
+        }
+
+        const shot = output.proofScreenshotUrl || output.screenshotUrl;
+        if (typeof shot === 'string' && /^https?:\/\//i.test(shot)) {
+          screenshots.push(shot);
+        }
+        if (Array.isArray(output.proofUrls)) {
+          for (const u of output.proofUrls) {
+            if (typeof u === 'string' && /^https?:\/\//i.test(u)) proofLinks.push(u);
+          }
+        }
+        if (
+          typeof output.url === 'string' &&
+          /^https?:\/\//i.test(output.url) &&
+          !/about:blank/i.test(output.url)
+        ) {
+          proofLinks.push(output.url);
+        }
+      }
+    }
+
+    const uniqueScreenshots = Array.from(new Set(screenshots)).slice(0, 6);
+    const uniqueLinks = Array.from(new Set(proofLinks)).slice(0, 8);
+    const uniqueTools = Array.from(new Set(toolsUsed));
+
+    const now = new Date().toISOString();
+    const userTurn: WebCopilotTurn = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      text: userPromptText,
+      ...(incomingMedia.length > 0 ? { mediaUrls: incomingMedia } : {}),
+      ...(nextWorkspaceId ? { workspaceId: nextWorkspaceId } : {}),
+      createdAt: now
+    };
+    const assistantTurn: WebCopilotTurn = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      text: replyText,
+      ...(uniqueScreenshots.length > 0 ? { screenshots: uniqueScreenshots } : {}),
+      ...(uniqueLinks.length > 0 ? { proofLinks: uniqueLinks } : {}),
+      ...(uniqueTools.length > 0 ? { toolsUsed: uniqueTools } : {}),
+      ...(nextWorkspaceId ? { workspaceId: nextWorkspaceId } : {}),
+      createdAt: new Date().toISOString()
+    };
+
+    const nextSession = await saveWebCopilotSession({
+      turns: [...session.turns, userTurn, assistantTurn],
+      modelHistory: [...modelMessages, { role: 'assistant', content: replyText }],
+      stagedMedia,
+      activeWorkspaceId: nextWorkspaceId,
+      lastItem: nextLastItem
+    });
+
     await flushAiUsageToDb();
     return NextResponse.json({
       ok: true,
-      text: result.text || 'تم تنفيذ الطلب.'
+      text: replyText,
+      screenshots: uniqueScreenshots,
+      proofLinks: uniqueLinks,
+      toolsUsed: uniqueTools,
+      memoriesUpdated,
+      stagedMedia: nextSession.stagedMedia,
+      activeWorkspaceId: nextSession.activeWorkspaceId,
+      turns: nextSession.turns
     });
   } catch (err) {
     console.error('[hub/voice/chat] error:', err);

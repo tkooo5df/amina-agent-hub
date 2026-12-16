@@ -717,6 +717,9 @@ async function executeAdminTurn(params: {
           'First turn of session: true (greet Boss Amine warmly by name "البوس أمين" / "Boss Amine" and ask how he is doing today)'
         );
       }
+      if (session.summary) {
+        noteParts.push(`Earlier conversation summary: ${session.summary}`);
+      }
       if (session.uploadedPhotos.length > 0) {
         noteParts.push(
           `Staged uploaded media URLs (${session.uploadedPhotos.length}) waiting for Boss Amine's description/caption before publishing: ${session.uploadedPhotos.join(', ')}`

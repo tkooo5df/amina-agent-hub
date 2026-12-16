@@ -44,6 +44,16 @@ export interface PublisherToolsRuntimeContext {
   auditPrefix: string;
 }
 
+export function normalizeWorkspaceAlias(requested?: string): string {
+  const raw = (requested || '').trim();
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  if (lower === 'ابريد' || lower === 'أبريد' || lower === 'abride') {
+    return 'default';
+  }
+  return raw;
+}
+
 export function resolveScopedWorkspace(
   ctx: PublisherToolsRuntimeContext,
   requested?: string
@@ -52,9 +62,10 @@ export function resolveScopedWorkspace(
   | { ok: false; error: string } {
   const boundId = (ctx.lockedWorkspaceId || '').trim();
   if (!boundId) {
+    const normalized = normalizeWorkspaceAlias(requested);
     return {
       ok: true,
-      workspaceId: ctx.resolveWorkspaceId(requested),
+      workspaceId: ctx.resolveWorkspaceId(normalized || undefined),
       connection: ctx.connection,
       locked: false
     };
@@ -166,6 +177,7 @@ const browserActionStepSchema = z.object({
     'get_cookies',
     'get_storage',
     'viewport',
+    'set_dialog_mode',
     'eval'
   ]),
   elementIndex: z.number().int().min(0).optional(),
@@ -217,7 +229,7 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
   return {
     getPublisherWorkspaces: tool({
       description:
-        'List the bound workspace/project inside the Social Media Publisher app.',
+        'List all available workspaces/projects inside the Social Media Publisher (FBLIVE) app (or only the bound workspace if locked).',
       inputSchema: z.object({}),
       execute: async () => {
         const ctx = getCtx();
@@ -407,10 +419,18 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
 
     browserTabsAndNavigate: tool({
       description:
-        'Full control of tabs and navigation inside the bound project Chrome browser ONLY: launch browser, unlock stuck Chrome profile lock, read console/network diagnostics, list tabs, manage tabs (new/select/close/reload/back/forward/duplicate/close_others, by index or matchUrl/matchTitle), OR navigate to any http(s) URL.',
+        'Full control of tabs and navigation inside the target project Chrome browser: launch browser, launch native Google Chrome, unlock stuck Chrome profile lock, read console/network diagnostics, list tabs, manage tabs (new/select/close/reload/back/forward/duplicate/close_others, by index or matchUrl/matchTitle), OR navigate to any http(s) URL.',
       inputSchema: z.object({
         mode: z
-          .enum(['list_tabs', 'tab_action', 'navigate', 'launch', 'unlock', 'diagnostics'])
+          .enum([
+            'list_tabs',
+            'tab_action',
+            'navigate',
+            'launch',
+            'launch_native_google',
+            'unlock',
+            'diagnostics'
+          ])
           .default('navigate'),
         url: z.string().url().optional(),
         tabAction: z
@@ -444,6 +464,15 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
           const res = await checkPublisherBrowser({
             workspaceId: targetWs,
             checkSocial: false,
+            connection: scope.connection
+          });
+          return res.ok ? res.data : { ok: false, status: res.status, error: res.error };
+        }
+        if (mode === 'launch_native_google') {
+          const res = await callFbliveApi({
+            workspaceId: targetWs,
+            method: 'POST',
+            endpoint: '/api/browser/launch-native-google',
             connection: scope.connection
           });
           return res.ok ? res.data : { ok: false, status: res.status, error: res.error };
@@ -834,12 +863,16 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
           'workspace_delete',
           'attach_media',
           'campaign_update',
+          'campaign_start',
+          'campaign_stop',
           'campaign_pause',
           'campaign_resume',
           'campaign_skip',
           'campaign_confirm_next',
           'campaign_reset_session',
           'campaign_start_category',
+          'targets_put',
+          'targets_manual',
           'category_add',
           'category_rename',
           'category_delete',
@@ -859,6 +892,9 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
           'comments_stop',
           'comments_clear_history',
           'social_settings',
+          'social_check_login',
+          'social_open_login',
+          'social_browser_login',
           'social_clear_history',
           'schedule_list',
           'schedule_create',
@@ -944,6 +980,8 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
             endpoint: `/api/workspaces/${encodeURIComponent(targetId || '')}`
           },
           campaign_update: { method: 'PUT', endpoint: '/api/campaign' },
+          campaign_start: { method: 'POST', endpoint: '/api/campaign/start', wait: true },
+          campaign_stop: { method: 'POST', endpoint: '/api/campaign/stop' },
           campaign_pause: { method: 'POST', endpoint: '/api/campaign/pause' },
           campaign_resume: { method: 'POST', endpoint: '/api/campaign/resume' },
           campaign_skip: { method: 'POST', endpoint: '/api/campaign/skip' },
@@ -954,6 +992,8 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
             endpoint: '/api/campaign/start-category',
             wait: true
           },
+          targets_put: { method: 'PUT', endpoint: '/api/targets' },
+          targets_manual: { method: 'POST', endpoint: '/api/targets/manual' },
           category_add: { method: 'POST', endpoint: '/api/categories' },
           category_rename: {
             method: 'PUT',
@@ -983,6 +1023,9 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
           comments_stop: { method: 'POST', endpoint: '/api/comments/stop' },
           comments_clear_history: { method: 'POST', endpoint: '/api/comments/clear-history' },
           social_settings: { method: 'PUT', endpoint: '/api/social/settings' },
+          social_check_login: { method: 'POST', endpoint: '/api/social/check-login' },
+          social_open_login: { method: 'POST', endpoint: '/api/social/open-login' },
+          social_browser_login: { method: 'POST', endpoint: '/api/social/browser-login' },
           social_clear_history: { method: 'POST', endpoint: '/api/social/clear-history' },
           schedule_list: { method: 'GET', endpoint: '/api/schedule' },
           schedule_create: { method: 'POST', endpoint: '/api/schedule' },

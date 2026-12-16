@@ -23,6 +23,7 @@ export async function POST(req: Request) {
     projectBrief?: string;
     publisherBaseUrl?: string;
     publisherApiKey?: string;
+    allowAllWorkspaces?: boolean;
     syncWebhook?: boolean;
   };
   try {
@@ -43,7 +44,8 @@ export async function POST(req: Request) {
     workspaceLabel: body.workspaceLabel,
     projectBrief: body.projectBrief,
     publisherBaseUrl: body.publisherBaseUrl,
-    publisherApiKey: body.publisherApiKey
+    publisherApiKey: body.publisherApiKey,
+    allowAllWorkspaces: body.allowAllWorkspaces
   });
   if (!saveRes.ok) {
     return NextResponse.json({ ok: false, error: saveRes.error }, { status: 500 });

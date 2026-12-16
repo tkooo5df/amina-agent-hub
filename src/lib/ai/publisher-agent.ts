@@ -14,6 +14,10 @@ import {
 } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
 import {
+  createMemoryAndKnowledgeTools,
+  hydrateMemoriesFromDb
+} from '@/lib/ai/agent-memory';
+import {
   getPublisherStatus,
   type PublisherConnectionOverride
 } from '@/lib/ai/publisher-client';
@@ -28,6 +32,7 @@ export interface StoredPublisherBotConfig {
   projectBrief: string;
   publisherBaseUrl: string;
   publisherApiKey: string;
+  allowAllWorkspaces?: boolean;
   updatedAt?: string;
 }
 
@@ -37,6 +42,7 @@ export interface SafePublisherBotConfig {
   projectBrief: string;
   publisherBaseUrl: string;
   hasCustomApiKey: boolean;
+  allowAllWorkspaces: boolean;
   updatedAt?: string;
 }
 
@@ -45,7 +51,8 @@ const DEFAULT_PUBLISHER_BOT_CONFIG: StoredPublisherBotConfig = {
   workspaceLabel: 'abride',
   projectBrief: '',
   publisherBaseUrl: '',
-  publisherApiKey: ''
+  publisherApiKey: '',
+  allowAllWorkspaces: false
 };
 
 export function toPublisherConnection(
@@ -67,6 +74,7 @@ export function toSafePublisherBotConfig(cfg: StoredPublisherBotConfig): SafePub
     projectBrief: cfg.projectBrief,
     publisherBaseUrl: cfg.publisherBaseUrl,
     hasCustomApiKey: Boolean(cfg.publisherApiKey?.trim()),
+    allowAllWorkspaces: Boolean(cfg.allowAllWorkspaces),
     updatedAt: cfg.updatedAt
   };
 }
@@ -93,6 +101,7 @@ export async function getStoredPublisherBotConfig(): Promise<StoredPublisherBotC
       projectBrief: raw.projectBrief?.trim() || '',
       publisherBaseUrl: raw.publisherBaseUrl?.trim() || '',
       publisherApiKey: sanitizedKey,
+      allowAllWorkspaces: Boolean(raw.allowAllWorkspaces),
       updatedAt: raw.updatedAt
     };
     cachedBotConfig = { value: val, fetchedAt: Date.now() };
@@ -108,6 +117,7 @@ export async function saveStoredPublisherBotConfig(input: {
   projectBrief?: string;
   publisherBaseUrl?: string;
   publisherApiKey?: string;
+  allowAllWorkspaces?: boolean;
 }): Promise<{ ok: boolean; config?: SafePublisherBotConfig; error?: string }> {
   try {
     const current = await getStoredPublisherBotConfig();
@@ -139,6 +149,10 @@ export async function saveStoredPublisherBotConfig(input: {
         input.projectBrief !== undefined ? input.projectBrief.trim() : current.projectBrief,
       publisherBaseUrl: normalizedBaseUrl,
       publisherApiKey: nextApiKey,
+      allowAllWorkspaces:
+        input.allowAllWorkspaces !== undefined
+          ? Boolean(input.allowAllWorkspaces)
+          : Boolean(current.allowAllWorkspaces),
       updatedAt: new Date().toISOString()
     };
     const admin = createAdminClient();
@@ -227,10 +241,11 @@ export function createPublisherOnlyAgent(
   const modelId = config.modelId || ADMIN_VOICE_LLM_FALLBACKS[0];
   let configuredWorkspaceId = config.defaultWorkspaceId || 'default';
   let configuredWorkspaceLabel = config.workspaceLabel || 'abride';
+  let allowAllWorkspaces = false;
   let currentConnection: PublisherConnectionOverride | undefined;
 
-  function resolveAbrideWorkspaceId(): string {
-    return configuredWorkspaceId;
+  function resolveAbrideWorkspaceId(requested?: string): string {
+    return requested?.trim() || configuredWorkspaceId;
   }
 
   return new ToolLoopAgent({
@@ -255,6 +270,13 @@ export function createPublisherOnlyAgent(
       }
     },
     tools: {
+      ...createMemoryAndKnowledgeTools(() => ({
+        source: 'telegram',
+        defaultWorkspaceId: configuredWorkspaceId,
+        connection: currentConnection,
+        chatId: currentChatId
+      })),
+
       ...createPublisherToolSet(() => ({
         actor: currentActor,
         cloudinaryFolder: config.cloudinaryFolder || 'abride/telegram',
@@ -263,12 +285,16 @@ export function createPublisherOnlyAgent(
           ? { chatId: currentChatId, botKey: activeBotKey, locale: currentLocale }
           : undefined,
         resolveWorkspaceId: resolveAbrideWorkspaceId,
-        lockedWorkspaceId: configuredWorkspaceId,
-        lockedWorkspaceLabel: configuredWorkspaceLabel,
-        allowedWorkspaceAliases:
-          configuredWorkspaceId === 'default'
-            ? [configuredWorkspaceLabel, 'default', 'abride', 'ابريد', 'أبريد']
-            : [configuredWorkspaceLabel],
+        ...(allowAllWorkspaces
+          ? {}
+          : {
+              lockedWorkspaceId: configuredWorkspaceId,
+              lockedWorkspaceLabel: configuredWorkspaceLabel,
+              allowedWorkspaceAliases:
+                configuredWorkspaceId === 'default'
+                  ? [configuredWorkspaceLabel, 'default', 'abride', 'ابريد', 'أبريد']
+                  : [configuredWorkspaceLabel]
+            }),
         auditPrefix: 'publisher_bot'
       })),
 
@@ -355,22 +381,30 @@ export function createPublisherOnlyAgent(
 
       const botCfg = await getStoredPublisherBotConfig();
       currentConnection = toPublisherConnection(botCfg);
+      allowAllWorkspaces = Boolean(botCfg.allowAllWorkspaces);
       if (!options.defaultWorkspaceId && botCfg.defaultWorkspaceId) {
         configuredWorkspaceId = botCfg.defaultWorkspaceId;
         configuredWorkspaceLabel = botCfg.workspaceLabel;
       }
 
-      const liveWorkspace = await getPublisherStatus(configuredWorkspaceId, currentConnection).catch(
-        () => null
-      );
+      const [liveWorkspace, memories] = await Promise.all([
+        getPublisherStatus(configuredWorkspaceId, currentConnection).catch(() => null),
+        hydrateMemoriesFromDb().catch(() => [])
+      ]);
       const liveSummary =
         liveWorkspace && liveWorkspace.ok
           ? ` | Connected Publisher accounts & counts: status=${liveWorkspace.data.runtime.status || 'idle'}, groups=${liveWorkspace.data.counts.selectedGroups}/${liveWorkspace.data.counts.groups}, commentTemplates=${liveWorkspace.data.counts.commentTemplates}, fbLoggedIn=${String(Boolean((liveWorkspace.data.runtime as { loggedIn?: boolean }).loggedIn))}, tiktokAuth=${String(liveWorkspace.data.runtime.socialAuth?.tiktokLoggedIn ?? 'unknown')}, instagramAuth=${String(liveWorkspace.data.runtime.socialAuth?.instagramLoggedIn ?? 'unknown')}, recentPlatforms=${(liveWorkspace.data.recentSocialHistory || []).map((h) => `${h.platform}:${h.status}`).join(',') || 'none'}`
           : '';
+      const relevantMemories = memories
+        .filter((m) => allowAllWorkspaces || !m.workspaceId || m.workspaceId === configuredWorkspaceId || m.workspaceId === configuredWorkspaceLabel)
+        .slice(0, 20);
+      const memoryBlock = relevantMemories.length
+        ? `\nPersistent Memories (${relevantMemories.length}):\n${relevantMemories.map((m) => `- [${m.category}] ${m.title}: ${m.content}`).join('\n')}`
+        : '';
 
-      const projectContext = `\n\nActive Publisher Project / Workspace: "${configuredWorkspaceLabel}" (workspaceId="${configuredWorkspaceId}").${
+      const projectContext = `\n\nActive Publisher Project / Workspace: "${configuredWorkspaceLabel}" (workspaceId="${configuredWorkspaceId}", multiProjectUnlocked=${String(allowAllWorkspaces)}).${
         botCfg.projectBrief ? ` Project brief: ${botCfg.projectBrief}.` : ''
-      }${liveSummary}`;
+      }${liveSummary}${memoryBlock}`;
       const sessionContext = options.sessionNote ? `\nSession Context: ${options.sessionNote}` : '';
 
       return {

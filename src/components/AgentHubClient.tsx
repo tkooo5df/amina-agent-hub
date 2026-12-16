@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import {
   Activity,
   Bot,
+  Brain,
   CheckCircle2,
   Cpu,
   ExternalLink,
@@ -17,25 +18,38 @@ import {
   MessageSquare,
   Mic,
   MicOff,
+  Paperclip,
   Play,
+  Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
+  Search,
   Send,
   Share2,
   Sparkles,
+  Trash2,
   Volume2,
+  VolumeX,
+  Wrench,
   XCircle
 } from 'lucide-react';
 import { HUB_MESSAGES, type HubLocale } from '@/lib/hub/i18n';
 import type { getHubOverviewSnapshot, LiveProbeResult } from '@/lib/hub/dashboard-data';
 
 type HubData = Awaited<ReturnType<typeof getHubOverviewSnapshot>>;
-type TabKey = 'overview' | 'models' | 'sites' | 'copilot';
+type TabKey = 'overview' | 'models' | 'sites' | 'memory' | 'copilot';
+type MemoryItem = HubData['memories'][number];
 
 interface CopilotTurn {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  mediaUrls?: string[];
+  screenshots?: string[];
+  proofLinks?: string[];
+  toolsUsed?: string[];
+  workspaceId?: string;
   audioUrl?: string;
 }
 
@@ -181,16 +195,49 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
   const [pubBotUrl, setPubBotUrl] = useState(initialData.publisherBot.config.publisherBaseUrl);
   const [pubBotKey, setPubBotKey] = useState('');
   const [pubBotKeyUnlocked, setPubBotKeyUnlocked] = useState(false);
+  const [pubBotAllowAll, setPubBotAllowAll] = useState(
+    Boolean(initialData.publisherBot.config.allowAllWorkspaces)
+  );
   const [savingPubBot, setSavingPubBot] = useState(false);
   const [pubBotFeedback, setPubBotFeedback] = useState<string>('');
 
-  // Voice Copilot state
-  const [turns, setTurns] = useState<CopilotTurn[]>([]);
+  // Long-Term Memory state
+  const [memories, setMemories] = useState<MemoryItem[]>(initialData.memories || []);
+  const [memSearch, setMemSearch] = useState('');
+  const [memTitle, setMemTitle] = useState('');
+  const [memContent, setMemContent] = useState('');
+  const [memCategory, setMemCategory] = useState<MemoryItem['category']>('fact');
+  const [memWorkspaceId, setMemWorkspaceId] = useState('');
+  const [memImportance, setMemImportance] = useState<'normal' | 'high'>('normal');
+  const [savingMem, setSavingMem] = useState(false);
+
+  // Voice Copilot state (persisted via /api/hub/voice/chat)
+  const [turns, setTurns] = useState<CopilotTurn[]>(
+    (initialData.copilotSession?.turns || []).map((turn) => ({
+      id: turn.id,
+      role: turn.role,
+      text: turn.text,
+      mediaUrls: turn.mediaUrls,
+      screenshots: turn.screenshots,
+      proofLinks: turn.proofLinks,
+      toolsUsed: turn.toolsUsed,
+      workspaceId: turn.workspaceId
+    }))
+  );
+  const [stagedMedia, setStagedMedia] = useState<string[]>(
+    initialData.copilotSession?.stagedMedia || []
+  );
+  const [copilotWorkspaceId, setCopilotWorkspaceId] = useState<string>(
+    initialData.copilotSession?.activeWorkspaceId || ''
+  );
+  const [autoVoiceReply, setAutoVoiceReply] = useState(true);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const [busyStage, setBusyStage] = useState<'idle' | 'transcribing' | 'thinking'>('idle');
   const [recording, setRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const t = HUB_MESSAGES[locale];
   const dir = locale === 'ar' ? 'rtl' : 'ltr';
@@ -351,6 +398,9 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
       const body = (await res.json()) as { ok?: boolean; data?: HubData };
       if (body.ok && body.data) {
         setData(body.data);
+        if (Array.isArray(body.data.memories)) {
+          setMemories(body.data.memories);
+        }
       }
     } finally {
       setRefreshing(false);
@@ -432,6 +482,7 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
           workspaceLabel: label,
           projectBrief: pubBotBrief,
           publisherBaseUrl: pubBotUrl,
+          allowAllWorkspaces: pubBotAllowAll,
           ...(pubBotKey.trim() ? { publisherApiKey: pubBotKey.trim() } : {}),
           syncWebhook: true
         })
@@ -455,51 +506,154 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
     router.refresh();
   }
 
+  async function handleSaveMemory(e: React.FormEvent) {
+    e.preventDefault();
+    if (!memTitle.trim() || !memContent.trim() || savingMem) return;
+    setSavingMem(true);
+    try {
+      const res = await fetch('/api/hub/memory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: memTitle.trim(),
+          content: memContent.trim(),
+          category: memCategory,
+          workspaceId: memWorkspaceId || undefined,
+          importance: memImportance
+        })
+      });
+      const body = (await res.json()) as { ok?: boolean; memories?: MemoryItem[] };
+      if (body.ok && Array.isArray(body.memories)) {
+        setMemories(body.memories);
+        setMemTitle('');
+        setMemContent('');
+      }
+    } finally {
+      setSavingMem(false);
+    }
+  }
+
+  async function handleDeleteMemory(id: string) {
+    const res = await fetch(`/api/hub/memory?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const body = (await res.json()) as { ok?: boolean; memories?: MemoryItem[] };
+    if (body.ok && Array.isArray(body.memories)) {
+      setMemories(body.memories);
+    }
+  }
+
+  async function handleMediaUpload(files: FileList | null) {
+    if (!files || files.length === 0 || uploadingMedia) return;
+    setUploadingMedia(true);
+    try {
+      const fd = new FormData();
+      Array.from(files).slice(0, 6).forEach((file) => fd.append('files', file));
+      const res = await fetch('/api/hub/media/upload', { method: 'POST', body: fd });
+      const body = (await res.json()) as { ok?: boolean; stagedMedia?: string[] };
+      if (body.ok && Array.isArray(body.stagedMedia)) {
+        setStagedMedia(body.stagedMedia);
+      }
+    } finally {
+      setUploadingMedia(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
+  async function handleResetCopilot() {
+    if (busyStage !== 'idle') return;
+    const res = await fetch('/api/hub/voice/chat', { method: 'DELETE' });
+    const body = (await res.json()) as { ok?: boolean };
+    if (body.ok) {
+      setTurns([]);
+      setStagedMedia([]);
+    }
+  }
+
   async function sendCopilotMessage(rawText: string) {
     const clean = rawText.trim();
-    if (!clean || busyStage !== 'idle') return;
+    if ((!clean && stagedMedia.length === 0) || busyStage !== 'idle') return;
     setChatInput('');
-    const userTurn: CopilotTurn = { id: `u-${Date.now()}`, role: 'user', text: clean };
-    const nextTurns = [...turns, userTurn];
-    setTurns(nextTurns);
+    const optimisticUser: CopilotTurn = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      text: clean || `(${stagedMedia.length} media)`,
+      mediaUrls: stagedMedia.length > 0 ? [...stagedMedia] : undefined,
+      workspaceId: copilotWorkspaceId || undefined
+    };
+    setTurns((prev) => [...prev, optimisticUser]);
     setBusyStage('thinking');
 
     try {
-      const uiMessages = nextTurns.map((turn) => ({
-        id: turn.id,
-        role: turn.role,
-        parts: [{ type: 'text' as const, text: turn.text }]
-      }));
-
       const res = await fetch('/api/hub/voice/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: uiMessages, locale })
+        body: JSON.stringify({
+          text: clean,
+          locale,
+          activeWorkspaceId: copilotWorkspaceId,
+          mediaUrls: stagedMedia
+        })
       });
-      const body = (await res.json()) as { ok?: boolean; text?: string; error?: string };
+      const body = (await res.json()) as {
+        ok?: boolean;
+        text?: string;
+        screenshots?: string[];
+        proofLinks?: string[];
+        toolsUsed?: string[];
+        stagedMedia?: string[];
+        activeWorkspaceId?: string;
+        turns?: CopilotTurn[];
+        error?: string;
+      };
       const replyText = body.ok && body.text ? body.text : body.error || 'Error';
 
       let audioUrl: string | undefined;
-      try {
-        const ttsRes = await fetch('/api/hub/voice/speak', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: replyText, locale })
-        });
-        if (ttsRes.ok) {
-          const blob = await ttsRes.blob();
-          audioUrl = URL.createObjectURL(blob);
-          const audio = new Audio(audioUrl);
-          void audio.play().catch(() => {});
+      if (autoVoiceReply && replyText) {
+        try {
+          const ttsRes = await fetch('/api/hub/voice/speak', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: replyText.slice(0, 600), locale })
+          });
+          if (ttsRes.ok) {
+            const blob = await ttsRes.blob();
+            audioUrl = URL.createObjectURL(blob);
+            const audio = new Audio(audioUrl);
+            void audio.play().catch(() => {});
+          }
+        } catch {
+          // Text reply still displayed cleanly
         }
-      } catch {
-        // Text reply still displayed cleanly
       }
 
-      setTurns((prev) => [
-        ...prev,
-        { id: `a-${Date.now()}`, role: 'assistant', text: replyText, audioUrl }
-      ]);
+      if (Array.isArray(body.turns) && body.turns.length > 0) {
+        setTurns(
+          body.turns.map((item, idx) =>
+            idx === body.turns!.length - 1 && item.role === 'assistant' && audioUrl
+              ? { ...item, audioUrl }
+              : item
+          )
+        );
+      } else {
+        setTurns((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: replyText,
+            screenshots: body.screenshots,
+            proofLinks: body.proofLinks,
+            toolsUsed: body.toolsUsed,
+            audioUrl
+          }
+        ]);
+      }
+
+      if (Array.isArray(body.stagedMedia)) {
+        setStagedMedia(body.stagedMedia);
+      }
+      if (typeof body.activeWorkspaceId === 'string') {
+        setCopilotWorkspaceId(body.activeWorkspaceId);
+      }
       void handleRefresh();
     } finally {
       setBusyStage('idle');
@@ -577,6 +731,7 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                 ['overview', t.tabs.overview, Activity],
                 ['models', t.tabs.models, Cpu],
                 ['sites', t.tabs.sites, Globe],
+                ['memory', t.tabs.memory, Brain],
                 ['copilot', t.tabs.copilot, MessageSquare]
               ] as const
             ).map(([key, label, Icon]) => (
@@ -638,12 +793,13 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
         </div>
 
         {/* Mobile / Tablet Navigation Bar */}
-        <div className="lg:hidden border-t border-[var(--line)] px-4 py-2 grid grid-cols-2 gap-1.5">
+        <div className="lg:hidden border-t border-[var(--line)] px-4 py-2 grid grid-cols-3 sm:grid-cols-5 gap-1.5">
           {(
             [
               ['overview', t.tabs.overview, Activity],
               ['models', t.tabs.models, Cpu],
               ['sites', t.tabs.sites, Globe],
+              ['memory', t.tabs.memory, Brain],
               ['copilot', t.tabs.copilot, MessageSquare]
             ] as const
           ).map(([key, label, Icon]) => (
@@ -1340,8 +1496,9 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
 
         {tab === 'sites' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* GHAEXPLORE Tourism Site Card */}
-            <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-5">
+            {/* Left Column: GHAEXPLORE Tourism Site + All Available FBLIVE Projects */}
+            <div className="space-y-6">
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-[var(--brand-navy)]">
@@ -1413,7 +1570,82 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                   <span>{t.openAdminSite}</span>
                 </a>
               </div>
-            </section>
+              </section>
+
+              {/* All Available FBLIVE Projects */}
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4">
+                <div>
+                  <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                    {t.allWorkspacesTitle}
+                  </h2>
+                  <p className="text-xs text-[var(--ink-2)] mt-1">{t.allWorkspacesSub}</p>
+                </div>
+
+                {data.allWorkspaces.length === 0 ? (
+                  <p className="text-xs text-[var(--ink-2)]">{t.noItems}</p>
+                ) : (
+                  <div className="space-y-3">
+                    {data.allWorkspaces.map((ws) => (
+                      <div
+                        key={ws.id}
+                        className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-4 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: ws.color || 'var(--brand-teal)' }}
+                            />
+                            <span className="text-sm font-semibold text-[var(--brand-navy)] truncate">
+                              {ws.name}
+                            </span>
+                            <span className="text-[11px] font-mono text-[var(--ink-3)]" dir="ltr">
+                              ({ws.id})
+                            </span>
+                            {ws.isActiveWorkspace && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--brand-teal-soft)] text-[var(--brand-teal-strong)]">
+                                {t.activeBadge}
+                              </span>
+                            )}
+                          </div>
+                          <StatusPill
+                            ok={ws.reachable}
+                            warn={!ws.reachable}
+                            label={ws.reachable ? t.online : t.offline}
+                          />
+                        </div>
+
+                        {ws.reachable && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-2)]">
+                            <span>
+                              {t.groupsCountLabel}:{' '}
+                              <strong className="text-[var(--brand-navy)]" dir="ltr">
+                                {ws.selectedGroups}/{ws.groupsCount}
+                              </strong>{' '}
+                              · {t.templatesCountLabel}:{' '}
+                              <strong className="text-[var(--brand-navy)]" dir="ltr">
+                                {ws.commentTemplates}
+                              </strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCopilotWorkspaceId(ws.id);
+                                setTab('copilot');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--brand-navy)] text-white text-[11px] font-semibold hover:bg-[var(--brand-teal-strong)]"
+                            >
+                              <MessageSquare className="w-3 h-3" />
+                              <span>{t.tabs.copilot}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
 
             {/* Right Column: Social Publisher + Telegram Webhook */}
             <div className="space-y-6">
@@ -1664,6 +1896,16 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                     />
                   </div>
 
+                  <label className="flex items-center gap-2.5 text-xs text-[var(--ink)] cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={pubBotAllowAll}
+                      onChange={(e) => setPubBotAllowAll(e.target.checked)}
+                      className="h-4 w-4 rounded border-[var(--line-strong)] accent-[var(--brand-teal-strong)]"
+                    />
+                    <span>{t.allowAllWorkspacesLabel}</span>
+                  </label>
+
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <button
                       type="submit"
@@ -1685,18 +1927,229 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
           </div>
         )}
 
+        {tab === 'memory' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Add/Update Memory */}
+            <section className="lg:col-span-5 bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4 h-fit">
+              <div className="flex items-center gap-2.5">
+                <Brain className="w-5 h-5 text-[var(--brand-teal)]" />
+                <div>
+                  <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                    {t.memoryAddTitle}
+                  </h2>
+                  <p className="text-xs text-[var(--ink-2)] mt-0.5">{t.memorySub}</p>
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveMemory} className="space-y-3">
+                <div>
+                  <input
+                    type="text"
+                    value={memTitle}
+                    onChange={(e) => setMemTitle(e.target.value)}
+                    placeholder={t.memoryTitlePlaceholder}
+                    className="w-full h-11 px-3.5 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-[var(--ink-2)] mb-1">
+                      {t.memoryCategoryLabel}
+                    </label>
+                    <select
+                      value={memCategory}
+                      onChange={(e) => setMemCategory(e.target.value as MemoryItem['category'])}
+                      className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                    >
+                      {(['fact', 'project', 'rule', 'strategy', 'preference', 'contact', 'workflow'] as const).map(
+                        (cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        )
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-[var(--ink-2)] mb-1">
+                      {t.memoryWorkspaceLabel}
+                    </label>
+                    <select
+                      value={memWorkspaceId}
+                      onChange={(e) => setMemWorkspaceId(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                    >
+                      <option value="">Global / All</option>
+                      {data.allWorkspaces.map((ws) => (
+                        <option key={ws.id} value={ws.id}>
+                          {ws.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={memContent}
+                  onChange={(e) => setMemContent(e.target.value)}
+                  placeholder={t.memoryContentPlaceholder}
+                  className="w-full p-3.5 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs leading-relaxed"
+                />
+
+                <div className="flex items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs text-[var(--ink)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={memImportance === 'high'}
+                      onChange={(e) => setMemImportance(e.target.checked ? 'high' : 'normal')}
+                      className="h-4 w-4 accent-[var(--brand-teal-strong)]"
+                    />
+                    <span>{t.memoryImportanceHigh}</span>
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={savingMem || !memTitle.trim() || !memContent.trim()}
+                    className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[var(--brand-navy)] text-white text-xs font-semibold hover:bg-[var(--brand-teal-strong)] disabled:opacity-45"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{savingMem ? t.saving : t.memorySaveBtn}</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            {/* Stored Memories List */}
+            <section className="lg:col-span-7 bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                  {t.memoryTitle} ({memories.length})
+                </h2>
+                <div className="relative flex-1 min-w-[200px] max-w-xs">
+                  <Search className="w-4 h-4 text-[var(--ink-3)] absolute top-1/2 -translate-y-1/2 start-3" />
+                  <input
+                    type="text"
+                    value={memSearch}
+                    onChange={(e) => setMemSearch(e.target.value)}
+                    placeholder={t.memorySearchPlaceholder}
+                    className="w-full h-10 ps-9 pe-3 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] text-xs"
+                  />
+                </div>
+              </div>
+
+              {memories.length === 0 ? (
+                <p className="text-xs text-[var(--ink-2)] py-8 text-center">{t.memoryEmpty}</p>
+              ) : (
+                <div className="space-y-3 max-h-[540px] overflow-y-auto">
+                  {memories
+                    .filter((m) => {
+                      const q = memSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return `${m.title} ${m.content} ${m.category} ${m.workspaceId || ''}`
+                        .toLowerCase()
+                        .includes(q);
+                    })
+                    .map((m) => (
+                      <div
+                        key={m.id}
+                        className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-4 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--brand-teal-soft)] text-[var(--brand-teal-strong)]">
+                              {m.category}
+                            </span>
+                            {m.workspaceId && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--canvas)] border border-[var(--line)] text-[var(--ink-2)]">
+                                {m.workspaceId}
+                              </span>
+                            )}
+                            {m.importance === 'high' && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--warning)]/15 text-[var(--warning)]">
+                                ★
+                              </span>
+                            )}
+                            <h3 className="text-xs font-semibold text-[var(--brand-navy)]">
+                              {m.title}
+                            </h3>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMemory(m.id)}
+                            aria-label={t.memoryDeleteBtn}
+                            className="p-1.5 rounded-lg text-[var(--danger)] hover:bg-[var(--danger)]/10"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <p className="text-xs text-[var(--ink)] whitespace-pre-wrap leading-relaxed">
+                          {m.content}
+                        </p>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
         {tab === 'copilot' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Interactive Voice Copilot */}
-            <section className="lg:col-span-6 bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)] flex flex-col min-h-[480px]">
-              <div className="flex items-center justify-between gap-2 pb-4 border-b border-[var(--line)]">
+            <section className="lg:col-span-7 bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)] flex flex-col min-h-[560px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[var(--line)]">
                 <div className="flex items-center gap-2.5">
                   <Bot className="w-5 h-5 text-[var(--brand-teal)]" />
                   <h2 className="text-base font-semibold text-[var(--brand-navy)]">{t.copilotTitle}</h2>
                 </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={copilotWorkspaceId}
+                    onChange={(e) => setCopilotWorkspaceId(e.target.value)}
+                    aria-label={t.copilotWorkspaceScope}
+                    className="h-9 px-2.5 rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] text-xs font-medium text-[var(--brand-navy)]"
+                  >
+                    <option value="">{t.copilotAllProjectsAuto}</option>
+                    {data.allWorkspaces.map((ws) => (
+                      <option key={ws.id} value={ws.id}>
+                        {ws.name} ({ws.selectedGroups}/{ws.groupsCount})
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => setAutoVoiceReply((v) => !v)}
+                    title={t.copilotVoiceToggle}
+                    className={`h-9 px-2.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 ${
+                      autoVoiceReply
+                        ? 'border-[var(--brand-teal)] bg-[var(--brand-teal-soft)] text-[var(--brand-teal-strong)]'
+                        : 'border-[var(--line)] bg-[var(--canvas)] text-[var(--ink-2)]'
+                    }`}
+                  >
+                    {autoVoiceReply ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleResetCopilot()}
+                    disabled={busyStage !== 'idle'}
+                    title={t.copilotResetBtn}
+                    className="h-9 px-2.5 rounded-xl border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-xs font-medium text-[var(--ink-2)] inline-flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{t.copilotResetBtn}</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto py-4 space-y-3 max-h-[380px]">
+              <div className="flex-1 overflow-y-auto py-4 space-y-3 max-h-[460px]">
                 {turns.length === 0 ? (
                   <p className="text-sm text-[var(--ink-2)] text-center py-12">
                     {t.copilotPlaceholder}
@@ -1705,18 +2158,96 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                   turns.map((turn) => (
                     <div
                       key={turn.id}
-                      className={`rounded-2xl p-3.5 text-sm max-w-[90%] ${
+                      className={`rounded-2xl p-3.5 text-sm max-w-[92%] space-y-2.5 ${
                         turn.role === 'user'
                           ? 'bg-[var(--brand-navy)] text-white ms-auto'
                           : 'bg-[var(--canvas-2)] border border-[var(--line)] text-[var(--ink)] me-auto'
                       }`}
                     >
+                      {turn.mediaUrls && turn.mediaUrls.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {turn.mediaUrls.map((u) => (
+                            <a
+                              key={u}
+                              href={u}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="w-16 h-16 rounded-lg overflow-hidden border border-white/20 block"
+                            >
+                              <Image
+                                src={u}
+                                alt="Attached"
+                                width={64}
+                                height={64}
+                                unoptimized
+                                className="w-full h-full object-cover"
+                              />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
                       <p className="whitespace-pre-wrap leading-relaxed">{turn.text}</p>
+
+                      {turn.toolsUsed && turn.toolsUsed.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1" dir="ltr">
+                          <Wrench className="w-3 h-3 text-[var(--ink-3)]" />
+                          {turn.toolsUsed.map((toolName) => (
+                            <span
+                              key={toolName}
+                              className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--canvas)] border border-[var(--line)] text-[var(--ink-2)]"
+                            >
+                              {toolName}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {turn.screenshots && turn.screenshots.length > 0 && (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          {turn.screenshots.map((shotUrl) => (
+                            <a
+                              key={shotUrl}
+                              href={shotUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="rounded-xl overflow-hidden border border-[var(--line)] bg-[var(--canvas)] block"
+                            >
+                              <Image
+                                src={shotUrl}
+                                alt="Proof screenshot"
+                                width={320}
+                                height={200}
+                                unoptimized
+                                className="w-full h-32 object-cover"
+                              />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
+                      {turn.proofLinks && turn.proofLinks.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-1" dir="ltr">
+                          {turn.proofLinks.map((link) => (
+                            <a
+                              key={link}
+                              href={link}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--canvas)] border border-[var(--line)] text-[11px] font-medium text-[var(--brand-teal-strong)] hover:underline max-w-full truncate"
+                            >
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{link}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+
                       {turn.audioUrl && (
                         <button
                           type="button"
                           onClick={() => void new Audio(turn.audioUrl).play().catch(() => {})}
-                          className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-teal-strong)]"
+                          className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--brand-teal-strong)]"
                         >
                           <Play className="w-3.5 h-3.5" />
                           <span>{t.playVoice}</span>
@@ -1727,12 +2258,42 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                 )}
               </div>
 
-              <div className="pt-3 border-t border-[var(--line)] space-y-2">
+              <div className="pt-3 border-t border-[var(--line)] space-y-2.5">
+                {stagedMedia.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 bg-[var(--canvas-2)] border border-[var(--line)] rounded-xl p-2">
+                    <span className="text-[11px] font-medium text-[var(--ink-2)] px-1">
+                      {t.copilotStagedMediaLabel} ({stagedMedia.length}):
+                    </span>
+                    {stagedMedia.map((u) => (
+                      <div key={u} className="relative w-10 h-10 rounded-lg overflow-hidden border border-[var(--line)]">
+                        <Image
+                          src={u}
+                          alt="Staged"
+                          width={40}
+                          height={40}
+                          unoptimized
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {busyStage !== 'idle' && (
                   <p className="text-xs text-[var(--brand-teal-strong)] font-medium">
                     {busyStage === 'transcribing' ? t.transcribing : t.thinking}
                   </p>
                 )}
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/*,video/*"
+                  className="hidden"
+                  onChange={(e) => void handleMediaUpload(e.target.files)}
+                />
+
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -1746,6 +2307,16 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                     }`}
                   >
                     {recording ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={busyStage !== 'idle' || uploadingMedia}
+                    title={uploadingMedia ? t.copilotUploadingMedia : t.copilotAttachMedia}
+                    className="h-11 w-11 rounded-xl border border-[var(--line-strong)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] flex items-center justify-center shrink-0 text-[var(--ink)] disabled:opacity-45"
+                  >
+                    <Paperclip className={`w-4 h-4 ${uploadingMedia ? 'animate-pulse' : ''}`} />
                   </button>
 
                   <input
@@ -1765,7 +2336,7 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                   <button
                     type="button"
                     onClick={() => void sendCopilotMessage(chatInput)}
-                    disabled={busyStage !== 'idle' || !chatInput.trim()}
+                    disabled={busyStage !== 'idle' || (!chatInput.trim() && stagedMedia.length === 0)}
                     className="h-11 px-4 rounded-xl bg-[var(--brand-teal-strong)] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45"
                   >
                     <Send className="w-4 h-4" />
@@ -1776,7 +2347,7 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
             </section>
 
             {/* Right Column: Telegram History + Media + Audit Log */}
-            <div className="lg:col-span-6 space-y-6">
+            <div className="lg:col-span-5 space-y-6">
               <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-5 shadow-[var(--sh-1)]">
                 <h2 className="text-sm font-semibold text-[var(--brand-navy)] mb-3">
                   {t.telegramSessionTitle}

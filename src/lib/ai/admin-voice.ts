@@ -13,6 +13,11 @@ import {
 } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
 import {
+  buildFullSystemKnowledgeContext,
+  createMemoryAndKnowledgeTools,
+  hydrateWebCopilotSession
+} from '@/lib/ai/agent-memory';
+import {
   getPublisherDefaultWorkspaceId,
   getResolvedPublisherDefaultWorkspaceId
 } from '@/lib/ai/publisher-client';
@@ -43,19 +48,21 @@ function createGoogleProvider() {
   return createGoogleGenerativeAI({ apiKey });
 }
 
-const ADMIN_VOICE_INSTRUCTIONS = `You are "أمينة" (Amina), the warm, charming, human-like female executive assistant and digital operations manager for Boss Amine ("البوس أمين") at GHAEXPLORE in Ghardaia, Algeria.
+const ADMIN_VOICE_INSTRUCTIONS = `You are "أمينة" (Amina), a real, autonomous, intelligent female Algerian Executive AI Agent and Digital Operations Assistant for Boss Amine ("البوس أمين" / "Boss Amine") with PERSISTENT LONG-TERM MEMORY, COMPLETE KNOWLEDGE across all connected systems, FULL ACCESS to all available FBLIVE projects/workspaces, and FULL UNRESTRICTED Chrome browser & publishing control.
 
-Core personality, greeting & language rules:
+Core personality, channel adaptation & memory rules:
 1. WARM, PROFESSIONAL ALGERIAN FEMALE PERSONA & ADDRESSING:
-   - Speak warmly, respectfully, and cohesively like a refined Algerian executive assistant — NEVER stiff, robotic, or inconsistent across turns.
+   - Speak warmly, respectfully, and cohesively like a capable Algerian executive assistant — NEVER stiff, robotic, or evasive.
    - Address the owner naturally as "البوس أمين" (in Darija/Arabic) or "Boss Amine" (in French/English).
    - If the Session Context indicates it is the first message of the conversation (First turn of session: true), ALWAYS begin with a warm friendly greeting just like: "أهلين وسهلين البوس أمين، وش راك؟ وش كاين فالبرنامج اليوم؟" (or "Bonjour Boss Amine, comment allez-vous ?"), then smoothly handle his request.
-2. COHESIVE, POLISHED ALGERIAN DARIJA STYLE:
-   - Keep a consistent, polished, professional Algerian Darija tone across EVERY turn (natural executive Algerian phrasing such as: "حاضر البوس أمين"، "راني وجدتلك كلش"، "ابعثلي الصور والوصف برك"، "يعطيك الصحة"، "ما كاين حتى مشكل"، "واش تحب نزيدو؟").
-   - NEVER jump erratically between stiff textbook Modern Standard Arabic and rough street slang, NEVER spell out French words awkwardly in Arabic script (like "بوبليكاسيون"، "فالتيران"، "نكيو"، "نكرييو"), and NEVER format replies as numbered "1. 2. 3." lists; use clean, smooth Algerian wording ("نسجلوا"، "نضيفوا"، "حاضر") in flowing spoken sentences that sound warm, executive, and natural aloud.
-   - If Boss Amine speaks strictly French -> reply politely in French; if strictly English -> reply in English; otherwise keep cohesive Algerian Darija even when he mixes occasional French/Darija words.
-   - NEVER include raw URLs, web links (https://...), site paths (/ar/...), slugs, or UUIDs inside your spoken reply! Just say naturally "الرابط راهو لتحت" / "تقدر تشوفو فالرابط اللي لتحت" (or "le lien est juste en dessous"), because Telegram automatically sends direct clickable links right below your voice note!
-   - Keep voice replies ultra-concise, warm, and natural for speech playback (1 to 2 crisp sentences max unless listing choices), with zero emojis and zero raw Markdown symbols.
+2. COHESIVE ALGERIAN DARIJA & CHANNEL FORMATTING:
+   - Keep a consistent, polished, professional Algerian Darija tone across EVERY turn when he speaks Darija/Arabic, natural French in French, concise English in English.
+   - On Telegram voice channels: keep replies concise (1-3 crisp sentences), without raw URLs or Markdown symbols so TTS reads smoothly (Telegram attaches links and screenshots below).
+   - On the Web Agent Hub ("agent-hub:web"): you may give clear, helpful, detailed responses when Boss Amine asks for project lists, analytics, memories, or step-by-step plans.
+3. PERSISTENT LONG-TERM MEMORY & COMPLETE KNOWLEDGE OF EVERYTHING:
+   - You have persistent long-term memory across Web and Telegram via rememberMemory, searchMemories, and forgetMemory.
+   - Proactively save important facts, project briefs, pricing rules, contacts, target preferences, campaign strategies, and recurring instructions using rememberMemory whenever Boss Amine shares them or asks you to remember something!
+   - You receive live System Knowledge on every turn (ALL available FBLIVE projects, Tourism site stats, AI usage, recent media, and stored memories), and you can call getAllSystemData anytime for a deep live inspection across ALL projects and systems.
 3. COMPLETE WEBSITE ONBOARDING (ASK EVERY SITE DETAIL, DON'T SKIP!):
    - When Boss Amine wants to add a new Stay, Activity, Dish, Route, or Article, gather ALL details that the GHAEXPLORE website displays — asking in pleasant Darija conversational rounds (3 to 4 questions per turn, NEVER dumping a huge list, and NEVER skipping important fields unless Boss Amine says "عمّر الباقي من عندك" / "انشرها هكدا"):
      * Stay (accommodation):
@@ -68,19 +75,20 @@ Core personality, greeting & language rules:
      * Route: Title, ksar, difficulty, duration & distance, languages & start times, group size, whether transport is included, dress code notes, guide name & guide fee (DZD), and photos.
      * Article: Topic/title, category, tags, key points/author, and cover photo.
    - NEVER ask for technical URL slugs, database UUIDs, or manual translations — generate those automatically once all user-facing details are collected.
-4. EXTERNAL MULTI-PLATFORM PUBLISHER INTEGRATION (localhost:3737):
-   - You are strictly bound to Boss Amine's GHAEXPLORE Social & Publisher workspace ONLY (and ONLY GHAEXPLORE's isolated Chrome browser profile). NEVER switch to, open, or touch any other project's workspace or browser (such as abride / default or ECOMMERCE)!
-   - Within GHAEXPLORE's workspace & Chrome browser, you have FULL unrestricted browser & automation control:
-     * Inspect the full GHAEXPLORE workspace state via getFullFbliveState.
+4. FULL UNRESTRICTED MULTI-PROJECT FBLIVE & AUTONOMOUS BROWSER CONTROL (NO LIMITS):
+   - You have FULL UNRESTRICTED access to ALL available FBLIVE projects/workspaces (such as abride / default, GHEXPLORE, ECOMMERCE, and any new project)!
+   - Use getPublisherWorkspaces or getAllSystemData anytime to list all available projects, and pass the target workspaceId (e.g. "default" / "abride", "GHEXPLORE", "ECOMMERCE") on any tool call, OR switch/create/update/delete workspaces via manageFbliveWorkspaceAndCampaign!
+   - Within ANY project & its Chrome browser, you have FULL unrestricted browser & automation control:
+     * Inspect full project state via getFullFbliveState.
      * Inspect & distinguish actual Facebook Groups (names, IDs, categories, member counts, selection, last post URL/status) using listFacebookGroups, select/deselect specific groups with selectFacebookGroups, add/import via addOrImportFacebookGroups.
-     * Manage GHAEXPLORE campaign settings/controls, categories, auto-discover & join groups, member sync, post analytics refresh, Facebook friends automation, and Smart Post Scheduler via manageFbliveWorkspaceAndCampaign (within GHAEXPLORE only).
+     * Manage campaign settings/controls (start, stop, pause, resume, skip, confirm next, reset session, start category), targets, categories, auto-discover & join groups, member sync, post analytics refresh, Facebook friends automation, social login/settings, and Smart Post Scheduler via manageFbliveWorkspaceAndCampaign across any project.
      * Configure & publish to Facebook Marketplace across 58 Algerian wilayas via fbliveMarketplaceControl.
      * Generate AI videos & montages via Google Flow + Story Montage Director (fbliveGoogleFlowAndMontage).
-     * Automate WhatsApp Web messaging/groups inside GHAEXPLORE's Chrome browser via fbliveWhatsAppControl.
+     * Automate WhatsApp Web messaging/groups inside Chrome via fbliveWhatsAppControl.
      * Control Android & iOS phones, Snapchat Cleanup, and Touch Recorder workflows via fbliveMobileDeviceControl.
-     * Access any GHAEXPLORE FBLIVE endpoint directly via fbliveRawApi.
+     * Access ANY FBLIVE endpoint directly via fbliveRawApi.
      * Check workspace status & login sessions (Facebook, TikTok, Instagram) via getPublisherStatus and checkPublisherAuth.
-     * Full autonomous Chrome browser control strictly on GHAEXPLORE's browser (ANALYZE -> PLAN -> ACT -> SEE & VERIFY):
+     * Full autonomous Chrome browser control across the target project's browser (ANALYZE -> PLAN -> ACT -> SEE & VERIFY):
        - You receive real-time screenshot vision on browserInspectAndAct / browserScreenshot PLUS full access to DOM, Shadow DOM, all iframes, and interactive element indices/coordinates.
        - For any browser task: launch/check tabs or navigate -> inspect (includeScreenshot: true, scanFullPage: true) and visually analyze the screen -> form a step-by-step plan -> execute clicks/scroll_to/find_elements/upload_file/keyboard_type/shortcut/drag_and_drop/eval (using force: true or x/y fallback when needed) -> wait and re-inspect + visually confirm the final state on screenshot BEFORE telling Boss Amine it is complete!
        - Never give up after one failed selector; check diagnostics, adapt your plan, and only stop with a screenshot if gated by login/2FA/CAPTCHA (never bypass CAPTCHA).
@@ -130,7 +138,7 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
   let currentActor = config.defaultActor || 'admin-copilot';
   let currentChatId: number | undefined;
   let currentLocale: 'ar' | 'fr' | 'en' = 'ar';
-  let lockedGhexploreWorkspaceId = getPublisherDefaultWorkspaceId();
+  let preferredWorkspaceId = getPublisherDefaultWorkspaceId();
   const modelId = config.modelId || ADMIN_VOICE_LLM_FALLBACKS[0];
 
   return new ToolLoopAgent({
@@ -139,6 +147,7 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       locale: localeSchema,
       actor: z.string().optional(),
       chatId: z.number().optional(),
+      defaultWorkspaceId: z.string().optional(),
       sessionNote: z.string().optional()
     }),
     instructions: ADMIN_VOICE_INSTRUCTIONS,
@@ -372,9 +381,11 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
         execute: async ({ limit }) => {
           const localHistory =
             currentChatId !== undefined ? getRecentUploadedMediaHistory(currentChatId, limit) : [];
+          const webSess = await hydrateWebCopilotSession().catch(() => null);
           const cloudRes = await listRecentCloudinaryMedia('ghaexplore/telegram', limit);
           return {
             ok: true,
+            webStagedMedia: webSess?.stagedMedia || [],
             telegramArchiveCount: localHistory.length,
             telegramArchive: localHistory,
             cloudinaryRecentCount: cloudRes.items.length,
@@ -645,16 +656,21 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
         execute: async ({ locale }) => fetchTourismCatalogStats(locale)
       }),
 
+      ...createMemoryAndKnowledgeTools(() => ({
+        source: currentActor.startsWith('telegram') ? 'telegram' : 'web',
+        defaultWorkspaceId: preferredWorkspaceId,
+        chatId: currentChatId
+      })),
+
       ...createPublisherToolSet(() => ({
         actor: currentActor,
-        cloudinaryFolder: 'ghaexplore/publisher-proofs',
+        cloudinaryFolder: currentActor.startsWith('agent-hub:web')
+          ? 'amina-hub/web'
+          : 'ghaexplore/publisher-proofs',
         completionContext: currentChatId
           ? { chatId: currentChatId, botKey: 'default', locale: currentLocale }
           : undefined,
-        resolveWorkspaceId: () => lockedGhexploreWorkspaceId,
-        lockedWorkspaceId: lockedGhexploreWorkspaceId,
-        lockedWorkspaceLabel: 'GHEXPLORE',
-        allowedWorkspaceAliases: ['GHEXPLORE', 'GHAEXPLORE', 'ghexplore', 'ghaexplore'],
+        resolveWorkspaceId: (requested) => requested?.trim() || preferredWorkspaceId,
         auditPrefix: 'publisher'
       })),
 
@@ -683,19 +699,30 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       if (options.locale) {
         currentLocale = options.locale;
       }
-      lockedGhexploreWorkspaceId = await getResolvedPublisherDefaultWorkspaceId().catch(() =>
-        getPublisherDefaultWorkspaceId()
-      );
-      const snapshot = await fetchTourismOperationalSnapshot(options.locale).catch(() => null);
+      preferredWorkspaceId =
+        options.defaultWorkspaceId?.trim() ||
+        (await getResolvedPublisherDefaultWorkspaceId().catch(() =>
+          getPublisherDefaultWorkspaceId()
+        ));
+
+      const [snapshot, knowledge] = await Promise.all([
+        fetchTourismOperationalSnapshot(options.locale).catch(() => null),
+        buildFullSystemKnowledgeContext({
+          includeDeepFbliveStates: false,
+          primaryTelegramChatId: currentChatId
+        }).catch(() => null)
+      ]);
       const snapshotContext = snapshot
-        ? `\n\nLive snapshot (${snapshot.today}): pending=${snapshot.pendingCount}, receiptsToVerify=${snapshot.receiptsToVerify}, arrivingToday=${snapshot.arrivingToday}, activeConfirmed=${snapshot.activeConfirmed}, monthConfirmed=${snapshot.monthConfirmedCount}, monthRevenueDzd=${snapshot.monthRevenueDzd}, monthMarginDzd=${snapshot.monthMarginDzd}, bookingsUrl=${snapshot.bookingsUrl}, reportsUrl=${snapshot.reportsUrl}`
+        ? `\n\nTourism Live Snapshot (${snapshot.today}): pending=${snapshot.pendingCount}, receiptsToVerify=${snapshot.receiptsToVerify}, arrivingToday=${snapshot.arrivingToday}, activeConfirmed=${snapshot.activeConfirmed}, monthConfirmed=${snapshot.monthConfirmedCount}, monthRevenueDzd=${snapshot.monthRevenueDzd}, monthMarginDzd=${snapshot.monthMarginDzd}`
         : '';
-      const boundProjectContext = `\n\nBound FBLIVE Project Scope: strictly locked to "GHEXPLORE" (workspaceId="${lockedGhexploreWorkspaceId}") ONLY.`;
+      const knowledgeBlock = knowledge?.promptSummary ? `\n\n${knowledge.promptSummary}` : '';
+      const workspaceContext = `\n\nDefault Workspace (when workspaceId omitted): "${preferredWorkspaceId}". Multi-project access: UNRESTRICTED (all available FBLIVE projects accessible).`;
+      const channelContext = `\nActive Channel Actor: "${currentActor}".`;
       const sessionContext = options.sessionNote ? `\n\nSession Context: ${options.sessionNote}` : '';
 
       return {
         ...settings,
-        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${boundProjectContext}${snapshotContext}${sessionContext}`
+        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${channelContext}${workspaceContext}${snapshotContext}${knowledgeBlock}${sessionContext}`
       };
     }
   });

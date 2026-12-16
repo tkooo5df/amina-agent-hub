@@ -22,6 +22,7 @@ export interface UploadedMediaRecord {
 
 export interface TelegramChatSession {
   history: ModelMessage[];
+  summary?: string;
   uploadedPhotos: string[];
   voiceOnly: boolean;
   lastItem: FocusedListingSummary | null;
@@ -150,6 +151,7 @@ function loadFromDiskOnce(): void {
       if (key && session) {
         memoryStore.set(key, {
           history: Array.isArray(session.history) ? session.history.slice(-MAX_HISTORY) : [],
+          summary: typeof session.summary === 'string' ? session.summary : '',
           uploadedPhotos: Array.isArray(session.uploadedPhotos) ? session.uploadedPhotos : [],
           voiceOnly: session.voiceOnly ?? true,
           lastItem: session.lastItem ?? null,
@@ -184,6 +186,7 @@ export function getTelegramSession(chatId: number, botKey: string = 'default'): 
 
   const created: TelegramChatSession = {
     history: [],
+    summary: '',
     uploadedPhotos: [],
     voiceOnly: true,
     lastItem: null,
@@ -193,6 +196,20 @@ export function getTelegramSession(chatId: number, botKey: string = 'default'): 
   return created;
 }
 
+function summarizeOverflow(prevSummary: string, dropped: ModelMessage[]): string {
+  if (!dropped.length) return prevSummary;
+  const snippets = dropped
+    .map((m) => {
+      const txt = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+      const clean = txt.replace(/\s+/g, ' ').trim().slice(0, 140);
+      return clean ? `${m.role === 'user' ? 'Boss' : 'Amina'}: ${clean}` : '';
+    })
+    .filter(Boolean);
+  if (!snippets.length) return prevSummary;
+  const merged = prevSummary ? `${prevSummary}\n${snippets.join(' | ')}` : snippets.join(' | ');
+  return merged.slice(-1800);
+}
+
 export function saveTelegramSession(
   chatId: number,
   patch: Partial<TelegramChatSession>,
@@ -200,10 +217,19 @@ export function saveTelegramSession(
 ): TelegramChatSession {
   const memKey = getMemoryKey(chatId, botKey);
   const current = getTelegramSession(chatId, botKey);
+  const rawHistory = patch.history ?? current.history;
+  let nextSummary = patch.summary ?? current.summary ?? '';
+  let trimmedHistory = rawHistory;
+  if (rawHistory.length > MAX_HISTORY) {
+    const overflow = rawHistory.length - MAX_HISTORY;
+    nextSummary = summarizeOverflow(nextSummary, rawHistory.slice(0, overflow));
+    trimmedHistory = rawHistory.slice(overflow);
+  }
   const next: TelegramChatSession = {
     ...current,
     ...patch,
-    history: (patch.history ?? current.history).slice(-MAX_HISTORY),
+    history: trimmedHistory,
+    summary: nextSummary,
     updatedAt: new Date().toISOString()
   };
   memoryStore.set(memKey, next);
@@ -217,6 +243,7 @@ export function resetTelegramSession(chatId: number, botKey: string = 'default')
     chatId,
     {
       history: [],
+      summary: '',
       uploadedPhotos: [],
       lastItem: null,
       voiceOnly: current.voiceOnly
@@ -248,6 +275,7 @@ export async function hydrateTelegramSessionFromDb(
         const s = row.value as Partial<TelegramChatSession>;
         const hydrated: TelegramChatSession = {
           history: Array.isArray(s.history) ? s.history.slice(-MAX_HISTORY) : [],
+          summary: typeof s.summary === 'string' ? s.summary : '',
           uploadedPhotos: Array.isArray(s.uploadedPhotos) ? s.uploadedPhotos : [],
           voiceOnly: s.voiceOnly ?? true,
           lastItem: s.lastItem ?? null,

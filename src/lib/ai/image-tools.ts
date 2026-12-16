@@ -234,7 +234,7 @@ export async function generateAndUploadAiImages(params: {
                 {
                   parts: [
                     {
-                      text: `${params.prompt}${variationHint}. Photorealistic editorial hospitality photography in M'zab Valley / Ghardaia, Algeria, warm natural daylight, crisp composition, no text overlays or watermarks.`
+                      text: `${params.prompt}${variationHint}. High-resolution photorealistic editorial photography, crisp composition, natural lighting, no text overlays or watermarks unless explicitly requested.`
                     }
                   ]
                 }
