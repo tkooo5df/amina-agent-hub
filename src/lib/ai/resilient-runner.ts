@@ -51,7 +51,10 @@ const TERMINAL_ERROR_PATTERNS = [
   /Project scope violation/i,
   /removed\/disabled for project/i,
   /GEMINI_API_KEY is missing/i,
-  /unauthorized/i
+  /unauthorized/i,
+  /Could not reach the publisher server/i,
+  /External Publisher app points to localhost/i,
+  /local PC or FBLIVE tunnel is offline/i
 ];
 
 export function isTerminalBlockerMessage(msg: string, output?: Record<string, unknown>): boolean {

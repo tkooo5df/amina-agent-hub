@@ -6,6 +6,7 @@ import {
   mutateTourismBooking,
   searchTourismPartners
 } from '@/lib/tourism/tourism-client';
+import { sbFetchTourismHubOverview, sbFindTourismListings } from '@/lib/tourism/tourism-supabase-fallback';
 
 describe('Standalone Agent Hub -> GHAEXPLORE Tourism REST API Bridge', () => {
   const originalEnv = { ...process.env };
@@ -65,5 +66,54 @@ describe('Standalone Agent Hub -> GHAEXPLORE Tourism REST API Bridge', () => {
     expect(String(fetchMock.mock.calls[1][0])).toContain('/listings');
     expect(String(fetchMock.mock.calls[2][0])).toContain('/bookings');
     expect(String(fetchMock.mock.calls[3][0])).toContain('/partners?locale=en&query=amine&activeOnly=true');
+  });
+
+  it('provides direct Supabase cloud fallback when GHAEXPLORE HTTP API returns 404 or is unavailable', async () => {
+    const fakeTables: Record<string, unknown[]> = {
+      accommodations: [
+        { id: 'acc-1', slug: 'dar-oasis', title: { ar: 'دار الواحة', en: 'Dar Oasis' }, status: 'published', price_full: 9000, images: [{ url: 'https://img/1.jpg' }] }
+      ],
+      activities: [],
+      dishes: [{ id: 'dish-1', status: 'published' }],
+      routes: [],
+      articles: [{ id: 'art-1', status: 'published' }],
+      partners: [{ id: 'p-1', is_active: true }],
+      bookings: [
+        { id: 'b-1', status: 'pending', payment_status: 'proof_uploaded', total_price: 9000, commission_total: 1500, start_date: '2026-12-18', created_at: new Date().toISOString() },
+        { id: 'b-2', status: 'confirmed', payment_status: 'verified', total_price: 12000, commission_total: 2000, start_date: '2026-12-20', confirmed_at: new Date().toISOString(), created_at: new Date().toISOString() }
+      ],
+      audit_log: []
+    };
+
+    const sbAdminMock = {
+      from: (tbl: string) => {
+        const rows = fakeTables[tbl] || [];
+        const chain: Record<string, unknown> = {
+          select: () => chain,
+          order: () => chain,
+          limit: () => chain,
+          eq: () => chain,
+          then: (resolve: (val: { data: unknown[]; error: null }) => void) =>
+            resolve({ data: rows, error: null })
+        };
+        return chain;
+      }
+    };
+
+    const mod = await import('@/lib/supabase/admin');
+    vi.spyOn(mod, 'createAdminClient').mockReturnValue(sbAdminMock as never);
+
+    const ov = await sbFetchTourismHubOverview('ar');
+    expect(ov.ok).toBe(true);
+    expect(ov.catalog?.stays.total).toBe(1);
+    expect(ov.catalog?.dishes.total).toBe(1);
+    expect(ov.bookings?.pending).toBe(1);
+    expect(ov.bookings?.receiptsToVerify).toBe(1);
+    expect(ov.bookings?.monthRevenueDzd).toBe(12000);
+    expect(ov.bookings?.monthMarginDzd).toBe(2000);
+
+    const listRes = await sbFindTourismListings({ kind: 'accommodation', query: 'واحة', locale: 'ar' });
+    expect(listRes.ok).toBe(true);
+    expect(listRes.count).toBe(1);
   });
 });

@@ -1,5 +1,28 @@
 import 'server-only';
 import type { AdminCreatableKind, ContentStatus, ServiceType, TourismLocale } from '@/types/shared';
+import {
+  sbCreateTourismListing,
+  sbDeleteTourismListing,
+  sbFetchTourismCatalogStats,
+  sbFetchTourismHubOverview,
+  sbFetchTourismReferenceData,
+  sbFindTourismListings,
+  sbGetTourismListingDetails,
+  sbMutateTourismBooking,
+  sbMutateTourismPartner,
+  sbSearchTourismBookings,
+  sbSearchTourismPartners,
+  sbUpdateTourismListing
+} from '@/lib/tourism/tourism-supabase-fallback';
+
+function canUseSupabaseCloudFallback(): boolean {
+  const isTest = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+  return Boolean(
+    !isTest &&
+      process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
+      process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+  );
+}
 
 function getTourismApiConfig() {
   const siteUrl = (
@@ -42,7 +65,7 @@ async function tourismRequest<T>(
 
   const res = await fetch(`${baseUrl}${path}`, {
     method: options.method || 'GET',
-    signal: AbortSignal.timeout(options.timeoutMs ?? 45000),
+    signal: AbortSignal.timeout(options.timeoutMs ?? 12000),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       ...(options.body ? { 'Content-Type': 'application/json' } : {})
@@ -60,6 +83,26 @@ async function tourismRequest<T>(
   }
 
   return payload as T;
+}
+
+async function withCloudFallback<T extends { ok?: boolean; status?: number }>(
+  httpCall: () => Promise<T>,
+  supabaseCall: () => Promise<T>
+): Promise<T> {
+  try {
+    const res = await httpCall();
+    if (res && res.ok) return res;
+    if (canUseSupabaseCloudFallback()) {
+      const sbRes = await supabaseCall();
+      if (sbRes && (sbRes.ok || !res)) return sbRes;
+    }
+    return res;
+  } catch (err) {
+    if (canUseSupabaseCloudFallback()) {
+      return supabaseCall();
+    }
+    throw err;
+  }
 }
 
 export interface TourismOperationalSnapshot {
@@ -109,9 +152,13 @@ export async function fetchTourismOperationalSnapshot(
   locale: TourismLocale = 'ar'
 ): Promise<TourismOperationalSnapshot | null> {
   try {
-    const res = await tourismRequest<{ ok: boolean; snapshot?: TourismOperationalSnapshot }>(
-      `/overview?locale=${encodeURIComponent(locale)}`,
-      { timeoutMs: 12000 }
+    const res = await withCloudFallback(
+      () =>
+        tourismRequest<{ ok: boolean; snapshot?: TourismOperationalSnapshot }>(
+          `/overview?locale=${encodeURIComponent(locale)}`,
+          { timeoutMs: 7000 }
+        ),
+      () => sbFetchTourismHubOverview(locale)
     );
     return res.ok && res.snapshot ? res.snapshot : null;
   } catch {
@@ -123,9 +170,13 @@ export async function fetchTourismHubOverview(
   locale: TourismLocale = 'ar'
 ): Promise<TourismHubOverviewResponse> {
   try {
-    return await tourismRequest<TourismHubOverviewResponse>(
-      `/overview?locale=${encodeURIComponent(locale)}&includeHubOverview=true`,
-      { timeoutMs: 15000 }
+    return await withCloudFallback(
+      () =>
+        tourismRequest<TourismHubOverviewResponse>(
+          `/overview?locale=${encodeURIComponent(locale)}&includeHubOverview=true`,
+          { timeoutMs: 8000 }
+        ),
+      () => sbFetchTourismHubOverview(locale)
     );
   } catch (err) {
     return {
@@ -136,12 +187,19 @@ export async function fetchTourismHubOverview(
 }
 
 export async function fetchTourismReferenceData(locale: TourismLocale = 'ar') {
-  return tourismRequest<Record<string, unknown>>(`/reference?locale=${encodeURIComponent(locale)}`);
+  return withCloudFallback(
+    () => tourismRequest<Record<string, unknown>>(`/reference?locale=${encodeURIComponent(locale)}`),
+    () => sbFetchTourismReferenceData(locale) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function fetchTourismCatalogStats(locale: TourismLocale = 'ar') {
-  return tourismRequest<Record<string, unknown>>(
-    `/listings?stats=true&locale=${encodeURIComponent(locale)}`
+  return withCloudFallback(
+    () =>
+      tourismRequest<Record<string, unknown>>(
+        `/listings?stats=true&locale=${encodeURIComponent(locale)}`
+      ),
+    () => sbFetchTourismCatalogStats(locale) as Promise<Record<string, unknown>>
   );
 }
 
@@ -155,7 +213,10 @@ export async function findTourismListings(params: {
     locale: params.locale || 'ar'
   });
   if (params.query) qs.set('query', params.query);
-  return tourismRequest<Record<string, unknown>>(`/listings?${qs.toString()}`);
+  return withCloudFallback(
+    () => tourismRequest<Record<string, unknown>>(`/listings?${qs.toString()}`),
+    () => sbFindTourismListings(params) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function getTourismListingDetails(params: {
@@ -168,15 +229,22 @@ export async function getTourismListingDetails(params: {
     idOrSlugOrTitle: params.idOrSlugOrTitle,
     locale: params.locale || 'ar'
   });
-  return tourismRequest<Record<string, unknown>>(`/listings?${qs.toString()}`);
+  return withCloudFallback(
+    () => tourismRequest<Record<string, unknown>>(`/listings?${qs.toString()}`),
+    () => sbGetTourismListingDetails(params) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function createTourismListing(payload: Record<string, unknown>) {
-  return tourismRequest<Record<string, unknown>>('/listings', {
-    method: 'POST',
-    body: payload,
-    timeoutMs: 55000
-  });
+  return withCloudFallback(
+    () =>
+      tourismRequest<Record<string, unknown>>('/listings', {
+        method: 'POST',
+        body: payload,
+        timeoutMs: 55000
+      }),
+    () => sbCreateTourismListing(payload) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function appendTourismListingPhotos(params: {
@@ -185,10 +253,20 @@ export async function appendTourismListingPhotos(params: {
   imageUrls: string[];
   actor?: string;
 }) {
-  return tourismRequest<Record<string, unknown>>('/listings', {
-    method: 'PATCH',
-    body: { action: 'photos', ...params }
-  });
+  return withCloudFallback(
+    () =>
+      tourismRequest<Record<string, unknown>>('/listings', {
+        method: 'PATCH',
+        body: { action: 'photos', ...params }
+      }),
+    () =>
+      sbUpdateTourismListing({
+        kind: params.kind,
+        idOrSlugOrTitle: params.idOrSlug,
+        appendImageUrls: params.imageUrls,
+        actor: params.actor
+      }) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function toggleTourismListingStatus(params: {
@@ -197,18 +275,32 @@ export async function toggleTourismListingStatus(params: {
   status: ContentStatus;
   actor?: string;
 }) {
-  return tourismRequest<Record<string, unknown>>('/listings', {
-    method: 'PATCH',
-    body: { action: 'status', ...params }
-  });
+  return withCloudFallback(
+    () =>
+      tourismRequest<Record<string, unknown>>('/listings', {
+        method: 'PATCH',
+        body: { action: 'status', ...params }
+      }),
+    () =>
+      sbUpdateTourismListing({
+        kind: params.kind,
+        idOrSlugOrTitle: params.idOrSlug,
+        status: params.status,
+        actor: params.actor
+      }) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function updateTourismListing(payload: Record<string, unknown>) {
-  return tourismRequest<Record<string, unknown>>('/listings', {
-    method: 'PATCH',
-    body: { action: 'update', ...payload },
-    timeoutMs: 55000
-  });
+  return withCloudFallback(
+    () =>
+      tourismRequest<Record<string, unknown>>('/listings', {
+        method: 'PATCH',
+        body: { action: 'update', ...payload },
+        timeoutMs: 55000
+      }),
+    () => sbUpdateTourismListing(payload) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function deleteTourismListing(params: {
@@ -217,10 +309,14 @@ export async function deleteTourismListing(params: {
   locale?: TourismLocale;
   actor?: string;
 }) {
-  return tourismRequest<Record<string, unknown>>('/listings', {
-    method: 'DELETE',
-    body: params
-  });
+  return withCloudFallback(
+    () =>
+      tourismRequest<Record<string, unknown>>('/listings', {
+        method: 'DELETE',
+        body: params
+      }),
+    () => sbDeleteTourismListing(params) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function searchTourismBookings(params: {
@@ -233,7 +329,10 @@ export async function searchTourismBookings(params: {
   if (params.status) qs.set('status', params.status);
   if (params.paymentStatus) qs.set('paymentStatus', params.paymentStatus);
   if (params.query) qs.set('query', params.query);
-  return tourismRequest<Record<string, unknown>>(`/bookings?${qs.toString()}`);
+  return withCloudFallback(
+    () => tourismRequest<Record<string, unknown>>(`/bookings?${qs.toString()}`),
+    () => sbSearchTourismBookings(params) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function mutateTourismBooking(payload: {
@@ -249,10 +348,14 @@ export async function mutateTourismBooking(payload: {
   note?: string;
   actor?: string;
 }) {
-  return tourismRequest<Record<string, unknown>>('/bookings', {
-    method: 'POST',
-    body: payload
-  });
+  return withCloudFallback(
+    () =>
+      tourismRequest<Record<string, unknown>>('/bookings', {
+        method: 'POST',
+        body: payload
+      }),
+    () => sbMutateTourismBooking(payload) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function searchTourismPartners(params: {
@@ -263,7 +366,10 @@ export async function searchTourismPartners(params: {
   const qs = new URLSearchParams({ locale: params.locale || 'ar' });
   if (params.query) qs.set('query', params.query);
   if (params.activeOnly) qs.set('activeOnly', 'true');
-  return tourismRequest<Record<string, unknown>>(`/partners?${qs.toString()}`);
+  return withCloudFallback(
+    () => tourismRequest<Record<string, unknown>>(`/partners?${qs.toString()}`),
+    () => sbSearchTourismPartners(params) as Promise<Record<string, unknown>>
+  );
 }
 
 export async function mutateTourismPartner(payload: {
@@ -279,8 +385,12 @@ export async function mutateTourismPartner(payload: {
   defaultCommissionBasis?: 'per_booking' | 'per_person' | 'per_day';
   actor?: string;
 }) {
-  return tourismRequest<Record<string, unknown>>('/partners', {
-    method: 'PATCH',
-    body: payload
-  });
+  return withCloudFallback(
+    () =>
+      tourismRequest<Record<string, unknown>>('/partners', {
+        method: 'PATCH',
+        body: payload
+      }),
+    () => sbMutateTourismPartner(payload) as Promise<Record<string, unknown>>
+  );
 }

@@ -457,7 +457,9 @@ async function publisherRequest<T>(
       const msg =
         typeof payload.error === 'string' && payload.error.trim()
           ? payload.error.trim()
-          : `Publisher HTTP ${res.status}`;
+          : res.status === 404 || res.status === 502 || res.status === 503
+            ? `Could not reach the publisher server at ${baseUrl} (HTTP ${res.status} — local PC or FBLIVE tunnel is offline). Only publishing and PC browser tasks require your computer to be turned on; GHAEXPLORE cloud tools remain 100% active.`
+            : `Publisher HTTP ${res.status}`;
       recordAiUsage({
         service: 'publisher',
         provider: 'publisher',
@@ -490,14 +492,17 @@ async function publisherRequest<T>(
       ok: false,
       status: 0,
       error: offline
-        ? `Could not reach the publisher server at ${baseUrl}. Make sure the publisher app on port 3737 is running.`
+        ? `Could not reach the publisher server at ${baseUrl}. Make sure the publisher app on port 3737 is running (only publishing & PC browser tasks require your computer on; cloud GHAEXPLORE tools work without the PC).`
         : raw
     };
   }
 }
 
 export async function getPublisherWorkspaces(connection?: PublisherConnectionOverride) {
-  return publisherRequest<PublisherWorkspacesResponse>('/workspaces', { connection });
+  return publisherRequest<PublisherWorkspacesResponse>('/workspaces', {
+    connection,
+    timeoutMs: 5500
+  });
 }
 
 export async function getPublisherStatus(
@@ -507,7 +512,10 @@ export async function getPublisherStatus(
   const cfg = await getEffectivePublisherConfig(connection);
   const ws = (workspaceId || cfg.defaultWorkspaceId).trim();
   const qs = ws ? `?workspaceId=${encodeURIComponent(ws)}` : '';
-  return publisherRequest<PublisherStatusResponse>(`/status${qs}`, { connection });
+  return publisherRequest<PublisherStatusResponse>(`/status${qs}`, {
+    connection,
+    timeoutMs: 5500
+  });
 }
 
 export async function getPublisherDisplayConfig() {
