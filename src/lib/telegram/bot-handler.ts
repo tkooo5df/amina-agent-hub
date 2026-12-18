@@ -795,6 +795,7 @@ async function executeAdminTurn(params: {
   replyToMessageId?: number;
   promptText: string;
   locale: 'ar' | 'fr' | 'en';
+  imageUrls?: string[];
 }): Promise<{ handled: boolean; reason?: string }> {
   const profile = params.profile || getDefaultBotProfile();
   const botKey = profile.botKey || 'default';
@@ -808,6 +809,20 @@ async function executeAdminTurn(params: {
         : getTelegramSession(params.chatId, botKey);
       const userMsg: ModelMessage = { role: 'user', content: params.promptText };
       const nextMessages: ModelMessage[] = [...session.history, userMsg];
+      const liveTurnImages = (params.imageUrls || []).filter((u) => /^https?:\/\//i.test(u)).slice(0, 6);
+      const liveNextMessages: ModelMessage[] =
+        liveTurnImages.length > 0
+          ? [
+              ...session.history,
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: params.promptText },
+                  ...liveTurnImages.map((u) => ({ type: 'image' as const, image: new URL(u) }))
+                ]
+              }
+            ]
+          : nextMessages;
 
       const noteParts: string[] = [];
       if (session.history.length === 0) {
@@ -849,8 +864,8 @@ async function executeAdminTurn(params: {
         maxRecoveryAttempts: 2,
         runModelAttempt: async ({ modelId, attempt, recoveryInstruction }) => {
           const messagesForAttempt = recoveryInstruction
-            ? [...nextMessages, { role: 'user' as const, content: recoveryInstruction }]
-            : nextMessages;
+            ? [...liveNextMessages, { role: 'user' as const, content: recoveryInstruction }]
+            : liveNextMessages;
 
           if (isPublisherOnly) {
             const agent = createPublisherOnlyAgent({
@@ -1015,6 +1030,18 @@ async function executeAdminTurn(params: {
               for (const u of output.imageUrls) {
                 if (typeof u === 'string' && /^https?:\/\//i.test(u)) resultPhotoUrls.push(u);
               }
+            }
+          } else if (
+            tr.toolName === 'contiAnalyzeAndPublishCustomerProofs' ||
+            tr.toolName === 'contiRecordOfflineSale'
+          ) {
+            updatedPhotos = [];
+            if (typeof output.proofsPageUrl === 'string' && /^https:\/\//i.test(output.proofsPageUrl)) {
+              previewLinkLines.push(`معرض الإثباتات: ${output.proofsPageUrl}`);
+              previewButtons.push([{ text: 'معاينة معرض الإثباتات', url: output.proofsPageUrl }]);
+            }
+            if (typeof output.adminProofsUrl === 'string' && /^https:\/\//i.test(output.adminProofsUrl)) {
+              previewLinkLines.push(`إدارة الإثباتات: ${output.adminProofsUrl}`);
             }
           } else if (
             tr.toolName === 'publishToFacebookGroups' ||
@@ -1310,7 +1337,8 @@ async function flushPhotoBucket(bucketKey: string): Promise<void> {
     userId: bucket.userId,
     replyToMessageId: bucket.firstMessageId,
     promptText,
-    locale
+    locale,
+    imageUrls: bucket.urls
   });
 }
 
@@ -1633,6 +1661,7 @@ export async function handleTelegramUpdate(
   await callTelegramApi('sendChatAction', { chat_id: chatId, action: 'typing' }, token).catch(() => {});
 
   const buffered = await consumeActivePhotoBucketsForChat(chatId, botKey);
+  const turnImageUrls: string[] = [...buffered.urls];
   let promptText = [message.text, message.caption, ...buffered.captions]
     .map((part) => (part || '').trim())
     .filter(Boolean)
@@ -1708,6 +1737,7 @@ export async function handleTelegramUpdate(
         botKey,
         replaceStale: false
       });
+      turnImageUrls.push(uploaded.url);
       promptText = promptText
         ? `${promptText}\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`
         : `تم إرفاق صورة جديدة بدون وصف أو كابشن بعد (DO NOT publish yet — ask Boss Amine for the description/caption!).\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`;
@@ -1775,7 +1805,8 @@ export async function handleTelegramUpdate(
     userId,
     replyToMessageId: message.message_id,
     promptText,
-    locale
+    locale,
+    imageUrls: turnImageUrls
   });
 }
 

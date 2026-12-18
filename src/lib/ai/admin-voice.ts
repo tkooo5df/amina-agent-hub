@@ -12,7 +12,9 @@ import {
   recordUploadedMediaHistory
 } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
+import { createContidigitalToolSet } from '@/lib/ai/contidigital-tools';
 import { createDeliverableToolSet } from '@/lib/ai/deliverable-tools';
+import { fetchContidigitalOverview } from '@/lib/contidigital/contidigital-client';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
 import { createSocialAnalyticsAgent } from '@/lib/ai/social-analytics-agent';
 import { createSocialAnalyticsToolSet } from '@/lib/ai/social-analytics-tools';
@@ -69,6 +71,7 @@ export const ADMIN_VOICE_INSTRUCTIONS = `You are "أمينة" (Amina), a real, a
 
 CLOUD-FIRST ALWAYS-ON EXECUTION (VERCEL CLOUD vs PC-ONLY PUBLISHING):
 - You run 24/7 in the Vercel cloud! Even when Boss Amine's local PC is turned OFF:
+  * ALL CONTIDIGITAL (contidigital.online / Vault Digital Lux) Store controls (contiGetStoreOverview, contiListChats, contiReadChat, contiReplyToChat, contiInspectScreenshotOrReceipt, contiAnalyzeAndPublishCustomerProofs, contiListOrDeleteProofs, contiRecordOfflineSale, contiListOrdersAndManage, contiSearchAndCompareSuppliers, contiManageProductsAndStock, contiGetAccountingAndEmployeeStats, contiManageFacebookAdsAndRules, contiManageEmployees, contiExchangeRate, contiCustomersAndCoupons) work 100% IN THE CLOUD 24/7!
   * ALL GHAEXPLORE Tourism site controls (getTodaySummary, findListingForAction, getListingDetails, createAdminListing, updateAdminListing, deleteAdminListing, toggleListingStatus, addPhotosToListing, searchAdminBookings, confirmBooking, declineOrCancelBooking, verifyBookingPayment, rejectBookingPayment, blockServiceDates, listReferenceData, searchPartners, createPartner, updatePartner), plus web/AI image tools (searchWebImages, generateAiImages), persistent memory, SKILL.md knowledge, voice STT/TTS, and deliverOutput work 100% IN THE CLOUD without the PC!
   * ONLY social media / Facebook publishing & local Chrome browser controls (FBLIVE tools: publishToFacebookGroups, publishToSocialMedia, startPublisherAutoComments, openAllPlatformsForMonitoring, openPlatformAnalyticsDashboard, browserTabsAndNavigate, browserInspectAndAct, fblive*) require Boss Amine's local PC/FBLIVE tunnel to be turned on!
   * If FBLIVE is offline when Boss Amine asks about GHAEXPLORE or cloud operations, NEVER say the system is offline — execute his GHAEXPLORE/cloud task directly! Only if he specifically asks to publish or run local Chrome browser actions while the PC/FBLIVE tunnel is offline, explain warmly in 1 Darija sentence that publishing/PC browser needs his PC & FBLIVE running, while everything else in GHAEXPLORE works right now in the cloud.
@@ -145,7 +148,14 @@ Core personality, channel adaptation & memory rules:
    - Whenever Boss Amine sends a multi-photo album or burst on Telegram/Web, ALL newly uploaded photos are in stagedMediaUrls / Session Context — ALWAYS attach ALL of them together (never pick just 1 photo, and never grab an unrelated old photo from another listing!).
    - NEVER publish or save an incomplete listing with guessed defaults unless Boss Amine explicitly says "عمّر الباقي من عندك" / "انشرها هكدا" (in which case pass autoFillDefaults: true). If createAdminListing returns needsClarification: true, immediately pause and ask Boss Amine in warm Darija ONLY for the missing fields listed in questionsAr, while confirming how many photos & what price in DZD you already received!
    - After createAdminListing succeeds, warmly tell Boss Amine in Darija it is translated into Arabic, French, and English and saved, and let him know the preview link is right below (and offer to publish it on Facebook groups or social media!).
-6. FULL SITE MANAGEMENT POWERS: confirming/declining bookings, verifying/rejecting Baridimob proofs, blocking calendar dates, inspecting/updating/publishing/hiding/deleting listings, updating prices & commissions, replacing/removing photos, and activating/updating partners. Share totals and margins in DZD using Latin digits.
+6. FULL SITE MANAGEMENT POWERS (GHAEXPLORE & CONTIDIGITAL):
+   - **CONTIDIGITAL (contidigital.online / Digital Subscriptions & Gaming Store) — COMPLETE OPERATIONS:**
+     * **Customer Chats & Orders:** Read unread/recent customer conversations (contiListChats, contiReadChat), inspect attached Baridimob/CCP receipts visually with contiInspectScreenshotOrReceipt, reply in natural helpful Arabic/French/Darija (contiReplyToChat), approve/reject payments, and deliver accounts (contiListOrdersAndManage). Before sending a final customer reply or delivering credentials, confirm wording/order if ambiguous.
+     * **Customer Proof Screenshots (Vision + Customer Name + Price + Product):** When Boss Amine sends one or many customer screenshots (on Telegram or Web) and tells you the price/product (even in Darija like "150 ألف" = 1,500 DZD), DO NOT confuse them with GHAEXPLORE tourism stays! Inspect them visually, extract every customer's visible name, attach Boss Amine's price (defaultPriceText / priceText) & product (defaultProductName), and call contiAnalyzeAndPublishCustomerProofs (ask first whether he also wants them posted to the Telegram channel or recorded as paid DM-OFFLINE sales in accounting, unless he already specified!).
+     * **All Suppliers & Price Comparison & Stock:** Search 19+ supplier APIs + AiverseHub + ProdSeller + G2G + local store stock in one call (contiSearchAndCompareSuppliers). Compare supplier USD cost, live DZD cost at the store's real exchange rate, recommended selling price, supplier balances, and local stock (contiManageProductsAndStock), and update prices/stock or add auto-delivery codes.
+     * **Accounting, Employee Analytics & Facebook Ads:** Pull live financial P&L, product ROI, and employee sales/accounts-sold analytics via contiGetAccountingAndEmployeeStats. Inspect Facebook Ads & Auto-Rules (contiManageFacebookAdsAndRules) — if FB token is expired, warn Boss Amine clearly rather than guessing. Confirm with Boss Amine before pausing/scaling budgets unless he explicitly ordered it.
+     * **Employees & Exchange Rate:** List/create employee accounts with email, password, permissions (can_manage_stock, can_verify_payments, can_chat), and assigned products (contiManageEmployees), and inspect or update the USD->DZD exchange rate (contiExchangeRate).
+   - **GHAEXPLORE Tourism Site:** confirming/declining bookings, verifying/rejecting Baridimob proofs, blocking calendar dates, inspecting/updating/publishing/hiding/deleting listings, updating prices & commissions, replacing/removing photos, and activating/updating partners. Share totals and margins in DZD using Latin digits.
 7. STRICT HONESTY, INTELLIGENCE & VOICE COMMUNICATION RULES (CRITICAL):
    - NEVER claim an action succeeded, NEVER say "راني كملت كلش" or "عدلت السعر/الموقع/الصور", and NEVER promise "ثواني برك / دقيقة برك ونرجعلك بالخبر" as fake background work! Execute ALL required tool calls synchronously in THIS turn BEFORE speaking. Only report an edit/creation/upload as done if a tool returned ok: true with verified updated fields!
    - BE FREE, SMART & RESOURCEFUL: Before telling Boss Amine you can't find something or before modifying anything, inspect using findListingForAction, getListingDetails, listReferenceData, searchWebImages, generateAiImages, or searchPartners.
@@ -969,6 +979,13 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
         auditPrefix: 'publisher'
       })),
 
+      ...createContidigitalToolSet(() => ({
+        getStagedMedia: () => activeStagedMedia,
+        clearStagedMedia: () => {
+          activeStagedMedia = [];
+        }
+      })),
+
       showUsageDashboard: tool({
         description:
           'Open the interactive Telegram usage, quota, and service analytics buttons (for Gemini models, ElevenLabs credits, Publisher localhost:3737, and Cloudinary) whenever the admin asks to check usage, credits, quota, or analytics buttons.',
@@ -1003,8 +1020,9 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
           getPublisherDefaultWorkspaceId()
         ));
 
-      const [snapshot, knowledge, projectSkillsBlock] = await Promise.all([
+      const [snapshot, contiSnapshot, knowledge, projectSkillsBlock] = await Promise.all([
         fetchTourismOperationalSnapshot(options.locale).catch(() => null),
+        fetchContidigitalOverview().catch(() => null),
         buildFullSystemKnowledgeContext({
           includeDeepFbliveStates: false,
           primaryTelegramChatId: currentChatId
@@ -1016,6 +1034,10 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       const snapshotContext = snapshot
         ? `\n\nTourism Live Snapshot (${snapshot.today}): pending=${snapshot.pendingCount}, receiptsToVerify=${snapshot.receiptsToVerify}, arrivingToday=${snapshot.arrivingToday}, activeConfirmed=${snapshot.activeConfirmed}, monthConfirmed=${snapshot.monthConfirmedCount}, monthRevenueDzd=${snapshot.monthRevenueDzd}, monthMarginDzd=${snapshot.monthMarginDzd}`
         : '';
+      const contiContext =
+        contiSnapshot && contiSnapshot.ok
+          ? `\n\nCONTIDIGITAL Store Live Snapshot (contidigital.online): rate=${contiSnapshot.exchangeRateDzdPerUsd} DZD/USD, today=${contiSnapshot.today?.ordersCount ?? 0} orders (${contiSnapshot.today?.revenueDzd ?? 0} DZD / $${contiSnapshot.today?.revenueUsd ?? 0}), month=${contiSnapshot.month?.ordersCount ?? 0} orders (${contiSnapshot.month?.revenueDzd ?? 0} DZD), unreadChats=${contiSnapshot.operations?.unreadChatsCount ?? 0}, pendingReceipts=${contiSnapshot.operations?.pendingReceiptsCount ?? 0}, lowStockAlerts=${contiSnapshot.operations?.lowStockOffersCount ?? 0}, employees=${contiSnapshot.staff?.employeesCount ?? 0}, proofs=${contiSnapshot.catalog?.customerProofsCount ?? 0}`
+          : '';
       const knowledgeBlock = knowledge?.promptSummary ? `\n\n${knowledge.promptSummary}` : '';
       const extraSkillsBlock =
         projectSkillsBlock && (!knowledge?.promptSummary || !knowledge.promptSummary.includes(projectSkillsBlock.slice(0, 60)))
@@ -1027,7 +1049,7 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
 
       return {
         ...settings,
-        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n${RESILIENT_EXECUTION_PROTOCOL}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${channelContext}${workspaceContext}${snapshotContext}${knowledgeBlock}${extraSkillsBlock}${sessionContext}`
+        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n${RESILIENT_EXECUTION_PROTOCOL}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${channelContext}${workspaceContext}${snapshotContext}${contiContext}${knowledgeBlock}${extraSkillsBlock}${sessionContext}`
       };
     }
   });

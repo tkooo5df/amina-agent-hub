@@ -1,5 +1,9 @@
 import 'server-only';
 import { getPublisherStatus, getPublisherWorkspaces, getPublisherDisplayConfig } from '@/lib/ai/publisher-client';
+import {
+  fetchContidigitalOverview,
+  getContidigitalConfig
+} from '@/lib/contidigital/contidigital-client';
 import { fetchTourismHubOverview, getTourismSiteBaseUrl } from '@/lib/tourism/tourism-client';
 import { ADMIN_VOICE_INSTRUCTIONS, ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/admin-voice';
 import {
@@ -236,6 +240,7 @@ export async function getHubOverviewSnapshot() {
 
   const [
     tourismOverview,
+    contidigitalOverview,
     elevenRes,
     webhookRes,
     publisherBotWebhookRes,
@@ -251,6 +256,10 @@ export async function getHubOverviewSnapshot() {
     copilotSession
   ] = await Promise.all([
     fetchTourismHubOverview('ar'),
+    fetchContidigitalOverview().catch((e) => ({
+      ok: false as const,
+      error: e instanceof Error ? e.message : String(e)
+    })),
     getElevenLabsCredits(),
     getTelegramWebhookLiveInfo(),
     getTelegramWebhookLiveInfo(getPublisherTelegramBotToken()),
@@ -342,6 +351,7 @@ export async function getHubOverviewSnapshot() {
 
   const emptyCount = { total: 0, published: 0, draft: 0 };
   const tourismBaseUrl = getTourismSiteBaseUrl();
+  const contiCfg = getContidigitalConfig();
 
   const recentMedia = [
     ...(primaryChatId ? getRecentUploadedMediaHistory(primaryChatId, 10) : []).map((m) => ({
@@ -444,6 +454,36 @@ export async function getHubOverviewSnapshot() {
         monthMarginDzd: 0
       }
     },
+    contidigital: (() => {
+      const contiData = contidigitalOverview && contidigitalOverview.ok ? contidigitalOverview : null;
+      return {
+        siteUrl: contiCfg.siteUrl,
+        adminUrl: `${contiCfg.siteUrl}/idara`,
+        connected: Boolean(contiData),
+        configured: Boolean(contiCfg.apiKey),
+        error: contidigitalOverview && !contidigitalOverview.ok ? contidigitalOverview.error || null : null,
+        exchangeRateDzdPerUsd: contiData?.exchangeRateDzdPerUsd ?? 250,
+        today: contiData?.today || { date: '', ordersCount: 0, revenueDzd: 0, revenueUsd: 0 },
+        month: contiData?.month || { ordersCount: 0, revenueDzd: 0, revenueUsd: 0 },
+        operations: contiData?.operations || {
+          unreadChatsCount: 0,
+          pendingReceiptsCount: 0,
+          lowStockOffersCount: 0,
+          lowStockOffers: []
+        },
+        catalog: contiData?.catalog || {
+          productsTotal: 0,
+          activeOffersTotal: 0,
+          customerProofsCount: 0
+        },
+        staff: contiData?.staff || {
+          employeesCount: 0,
+          employeesMonthOrders: 0,
+          employeesMonthAccountsSold: 0,
+          employeesMonthDzd: 0
+        }
+      };
+    })(),
     publisher: {
       ...publisherConfig,
       live: formatPublisherLiveSummary(publisherLive, publisherConfig.workspaceId)
@@ -607,7 +647,33 @@ export async function runLiveProviderProbes(): Promise<LiveProbeResult[]> {
       })
     );
 
-  const results = await Promise.all([...probeTasks, elevenTask, pubTask, abrideTask]);
+  const tConti = Date.now();
+  const contiTask = fetchContidigitalOverview()
+    .then(
+      (res): LiveProbeResult => ({
+        id: 'contidigital',
+        category: 'platform',
+        label: 'CONTIDIGITAL Store API',
+        ok: Boolean(res.ok),
+        status: res.ok
+          ? `ONLINE (${res.operations?.unreadChatsCount ?? 0} unread chats, ${res.exchangeRateDzdPerUsd ?? 250} DA/$)`
+          : res.error || 'ERR',
+        latencyMs: Date.now() - tConti
+      })
+    )
+    .catch(
+      (err): LiveProbeResult => ({
+        id: 'contidigital',
+        category: 'platform',
+        label: 'CONTIDIGITAL Store API',
+        ok: false,
+        status: 'OFFLINE',
+        latencyMs: Date.now() - tConti,
+        detail: err instanceof Error ? err.message : String(err)
+      })
+    );
+
+  const results = await Promise.all([...probeTasks, elevenTask, pubTask, abrideTask, contiTask]);
   probes.push(...results);
   return probes;
 }

@@ -134,6 +134,20 @@ const DEFAULT_SEED_PROJECTS: Record<
       'مساحة عمل ECOMMERCE مخصصة للتجارة الإلكترونية وحملات Facebook Marketplace والمجموعات والمنشورات القصيرة.',
     customInstructions:
       'عند العمل على ECOMMERCE: جهّز تفاصيل المنتج (السعر، الولاية، الوصف، الصور) بوضوح قبل النشر في Marketplace أو المجموعات.'
+  },
+  contidigital: {
+    workspaceId: 'contidigital',
+    name: 'CONTIDIGITAL (Vault Digital Lux)',
+    description: 'متجر CONTIDIGITAL للاشتراكات الرقمية والألعاب والأدوات الذكية في الجزائر والخارج.',
+    domainUrl: 'https://www.contidigital.online',
+    audience: 'العملاء واللاعبون وصناع المحتوى والمطورون في الجزائر والعالم.',
+    tone: 'دارجة جزائرية راقية وواضحة أو عربية فصحى سلسة / فرنسية / إنجليزية عند الحاجة، مع تركيز على الموثوقية والتسليم الفوري.',
+    contacts: 'https://www.contidigital.online/support',
+    productsOrServices: 'Netflix 4K, ChatGPT Plus, Gemini Advanced, Canva Pro, CapCut Pro, Spotify, Microsoft Office 365, IPTV, Steam, PlayStation, Xbox.',
+    publishingRules: 'تدوير جميع الأسعار بالدينار الجزائري للوحدة (مضاعفات 50 دج)، عدم احتساب الطلبات غير المدفوعة في التحاليل والمحاسبة، وإرفاق اسم العميل والسعر والمنتج مع لقطات الإثبات.',
+    memorySummary: 'متجر CONTIDIGITAL مربوط مباشرة بوكيل أمينة عبر External Agent Bridge لقراءة والرد على المحادثات، تحليل لقطات العملاء، مقارنة الموردين الـ19، المحاسبة، الإعلانات، الموظفين، وسعر الصرف.',
+    customInstructions:
+      'عند إدارة CONTIDIGITAL: استخدم أدوات conti* مباشرة لقراءة المحادثات والرد عليها، تحليل لقطات شاشة العملاء وإرفاق السعر والمنتج، مقارنة الموردين، إدارة الموظفين والصلاحيات، متابعة المحاسبة والإعلانات، وتحديث سعر الصرف.'
   }
 };
 

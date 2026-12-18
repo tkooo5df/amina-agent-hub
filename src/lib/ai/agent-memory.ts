@@ -16,6 +16,10 @@ import { getAiUsageSnapshot } from '@/lib/ai/usage-tracker';
 import { listRecentCloudinaryMedia } from '@/lib/cloudinary/server';
 import { fetchTourismHubOverview, getTourismSiteBaseUrl } from '@/lib/tourism/tourism-client';
 import {
+  fetchContidigitalOverview,
+  getContidigitalConfig
+} from '@/lib/contidigital/contidigital-client';
+import {
   getRecentUploadedMediaHistory,
   getTelegramSession,
   type FocusedListingSummary
@@ -527,7 +531,7 @@ export async function buildFullSystemKnowledgeContext(options: {
     deepStates?: Record<string, unknown>;
   }
 > {
-  const [memories, workspacesRes, tourismOverview, cloudMediaRes, webSession] = await Promise.all([
+  const [memories, workspacesRes, tourismOverview, contidigitalOverview, cloudMediaRes, webSession] = await Promise.all([
     hydrateMemoriesFromDb(),
     getPublisherWorkspaces(options.connection).catch((e) => ({
       ok: false as const,
@@ -535,6 +539,7 @@ export async function buildFullSystemKnowledgeContext(options: {
       error: e instanceof Error ? e.message : String(e)
     })),
     fetchTourismHubOverview('ar').catch(() => ({ ok: false as const, error: 'Offline' })),
+    fetchContidigitalOverview().catch(() => ({ ok: false as const, error: 'Offline' })),
     listRecentCloudinaryMedia('ghaexplore/telegram', 10).catch(() => ({
       ok: false,
       items: [] as Array<{ url: string; resourceType: 'image' | 'video'; createdAt: string; publicId: string }>
@@ -678,6 +683,10 @@ export async function buildFullSystemKnowledgeContext(options: {
     ? `GHAEXPLORE Tourism (${getTourismSiteBaseUrl()}): pending=${tourismOverview.bookings?.pending ?? 0}, receiptsToVerify=${tourismOverview.bookings?.receiptsToVerify ?? 0}, confirmed=${tourismOverview.bookings?.confirmed ?? 0}, monthRev=${tourismOverview.bookings?.monthRevenueDzd ?? 0} DZD, monthMargin=${tourismOverview.bookings?.monthMarginDzd ?? 0} DZD, stays=${tourismOverview.catalog?.stays.total ?? 0}, activities=${tourismOverview.catalog?.activities.total ?? 0}, dishes=${tourismOverview.catalog?.dishes.total ?? 0}, routes=${tourismOverview.catalog?.routes.total ?? 0}, articles=${tourismOverview.catalog?.articles.total ?? 0}, activePartners=${tourismOverview.catalog?.partnersActive ?? 0}`
     : `GHAEXPLORE Tourism: offline or unavailable`;
 
+  const contiLine = contidigitalOverview?.ok
+    ? `CONTIDIGITAL Store (${getContidigitalConfig().siteUrl}): rate=${contidigitalOverview.exchangeRateDzdPerUsd ?? 250} DZD/$, today=${contidigitalOverview.today?.ordersCount ?? 0} orders (${contidigitalOverview.today?.revenueDzd ?? 0} DZD), month=${contidigitalOverview.month?.ordersCount ?? 0} orders (${contidigitalOverview.month?.revenueDzd ?? 0} DZD), unreadChats=${contidigitalOverview.operations?.unreadChatsCount ?? 0}, pendingReceipts=${contidigitalOverview.operations?.pendingReceiptsCount ?? 0}, lowStock=${contidigitalOverview.operations?.lowStockOffersCount ?? 0}, employees=${contidigitalOverview.staff?.employeesCount ?? 0}, proofs=${contidigitalOverview.catalog?.customerProofsCount ?? 0}`
+    : `CONTIDIGITAL Store: ${contidigitalOverview?.error || 'not configured or unreachable'}`;
+
   const promptParts = [
     `=== ALL CONNECTED FBLIVE PROJECTS (${workspaceStatuses.length}) ===`,
     wsLines.length > 0
@@ -685,6 +694,7 @@ export async function buildFullSystemKnowledgeContext(options: {
       : `FBLIVE unreachable (${!workspacesRes.ok ? workspacesRes.error : 'no workspaces'})`,
     `\n=== PLATFORM & HUB TELEMETRY ===`,
     tourismLine,
+    contiLine,
     `AI Usage Today: ${okCalls + rateLimitedCalls + errorCalls} calls (${okCalls} ok, ${rateLimitedCalls} 429, ${errorCalls} err), ${totalTokens} tokens`,
     recentMedia.length > 0
       ? `Recent Uploaded Media (${recentMedia.length}): ${recentMedia

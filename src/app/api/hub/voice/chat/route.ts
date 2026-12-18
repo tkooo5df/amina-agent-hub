@@ -129,6 +129,32 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Text or messages required' }, { status: 400 });
     }
 
+    const incomingImageUrls = incomingMedia.filter(
+      (u) => !/\/video\/upload\/|\.(mp4|mov|webm|mkv)(\?|$)/i.test(u)
+    );
+    const liveModelMessages: ModelMessage[] =
+      incomingImageUrls.length > 0 && modelMessages.length > 0
+        ? [
+            ...modelMessages.slice(0, -1),
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text:
+                    typeof modelMessages[modelMessages.length - 1].content === 'string'
+                      ? (modelMessages[modelMessages.length - 1].content as string)
+                      : userPromptText
+                },
+                ...incomingImageUrls.slice(0, 6).map((u) => ({
+                  type: 'image' as const,
+                  image: new URL(u)
+                }))
+              ]
+            }
+          ]
+        : modelMessages;
+
     const noteParts: string[] = [];
     if (session.modelHistory.length === 0) {
       noteParts.push('First turn of session: true');
@@ -152,8 +178,8 @@ export async function POST(req: Request) {
       maxRecoveryAttempts: 2,
       runModelAttempt: async ({ modelId, recoveryInstruction }) => {
         const effectiveMessages: ModelMessage[] = recoveryInstruction
-          ? [...modelMessages, { role: 'user', content: recoveryInstruction }]
-          : modelMessages;
+          ? [...liveModelMessages, { role: 'user', content: recoveryInstruction }]
+          : liveModelMessages;
 
         if (agentId === 'social_analytics') {
           const analyticsAgent = createSocialAnalyticsAgent({
@@ -283,12 +309,15 @@ export async function POST(req: Request) {
             tr.toolName === 'publishToSocialMedia' ||
             tr.toolName === 'createAdminListing' ||
             tr.toolName === 'addPhotosToListing' ||
+            tr.toolName === 'contiAnalyzeAndPublishCustomerProofs' ||
+            tr.toolName === 'contiRecordOfflineSale' ||
             (tr.toolName === 'updateAdminListing' &&
               Array.isArray(output.imageUrls) &&
               stagedMedia.some((u) => (output.imageUrls as string[]).includes(u)))) &&
           output.ok === true
         ) {
           stagedMedia = [];
+          if (typeof output.proofsPageUrl === 'string') proofLinks.push(output.proofsPageUrl);
         }
 
         if (

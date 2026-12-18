@@ -1853,8 +1853,77 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
 
         {tab === 'sites' && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Left Column: GHAEXPLORE Tourism Site + All Available FBLIVE Projects */}
+            {/* Left Column: CONTIDIGITAL Store + GHAEXPLORE Tourism Site + All Available FBLIVE Projects */}
             <div className="space-y-6">
+              {/* CONTIDIGITAL Digital Store Card */}
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                      متجر CONTIDIGITAL (الاشتراكات الرقمية)
+                    </h2>
+                    <p className="text-xs text-[var(--ink-2)] mt-1" dir="ltr">
+                      {data.contidigital.siteUrl}
+                    </p>
+                  </div>
+                  <StatusPill
+                    ok={data.contidigital.connected}
+                    warn={data.contidigital.configured && !data.contidigital.connected}
+                    label={data.contidigital.connected ? t.online : t.offline}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {[
+                    ['مبيعات اليوم', `${formatNum(data.contidigital.today.revenueDzd)} DA (${data.contidigital.today.ordersCount})`],
+                    ['مبيعات الشهر', `${formatNum(data.contidigital.month.revenueDzd)} DA (${data.contidigital.month.ordersCount})`],
+                    ['سعر الصرف', `${data.contidigital.exchangeRateDzdPerUsd} DA/$`],
+                    ['المحادثات المنتظرة', String(data.contidigital.operations.unreadChatsCount)],
+                    ['إيصالات للمراجعة', String(data.contidigital.operations.pendingReceiptsCount)],
+                    ['نقص المخزون / الإثباتات', `${data.contidigital.operations.lowStockOffersCount} / ${data.contidigital.catalog.customerProofsCount}`]
+                  ].map(([label, val]) => (
+                    <div key={label} className="rounded-xl border border-[var(--line)] bg-[var(--canvas-2)] p-3">
+                      <p className="text-[11px] text-[var(--ink-2)]">{label}</p>
+                      <p className="text-sm font-semibold text-[var(--brand-navy)] mt-0.5" dir="ltr">
+                        {val}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-3 pt-1">
+                  <a
+                    href={data.contidigital.siteUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--brand-teal-strong)] text-white text-xs font-semibold hover:bg-[var(--brand-navy)]"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>{t.openPublicSite}</span>
+                  </a>
+                  <a
+                    href={data.contidigital.adminUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl border border-[var(--ink)] bg-[var(--canvas)] text-[var(--ink)] text-xs font-semibold hover:bg-[var(--canvas-2)]"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>{t.openAdminSite}</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCopilotAgentId('amina');
+                      setTab('copilot');
+                    }}
+                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl border border-[var(--brand-teal)] bg-[var(--brand-teal-soft)] text-[var(--brand-teal-strong)] text-xs font-semibold hover:bg-[var(--brand-teal)] hover:text-white transition-colors"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                    <span>تشغيل أمينة على المتجر</span>
+                  </button>
+                </div>
+              </section>
+
               <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -3203,6 +3272,45 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                     className="h-7 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-[11px] font-medium text-[var(--ink)] disabled:opacity-45"
                   >
                     {t.socialAnalyticsOpenTt}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('amina');
+                      void sendCopilotMessage(
+                        'أعطني التقرير اليومي الكامل لمتجر CONTIDIGITAL: المبيعات اليوم، المحادثات غير المقروءة، الإيصالات المعلقة، ونقص المخزون'
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--brand-navy)]/30 bg-[var(--brand-navy)]/5 hover:bg-[var(--brand-navy)] hover:text-white text-[11px] font-semibold text-[var(--brand-navy)] disabled:opacity-45"
+                  >
+                    تقرير CONTIDIGITAL
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('amina');
+                      void sendCopilotMessage(
+                        'اقرأي آخر المحادثات غير المقروءة في CONTIDIGITAL ولخصي لي طلبات الزبائن حتى أرد عليها'
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-[11px] font-medium text-[var(--ink)] disabled:opacity-45"
+                  >
+                    رسائل CONTIDIGITAL
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyStage !== 'idle'}
+                    onClick={() => {
+                      setCopilotAgentId('amina');
+                      void sendCopilotMessage(
+                        'أعطني تقرير المحاسبة وتحاليل الموظفين (المبيعات وعدد الحسابات وصافي الربح) لآخر 30 يوم في CONTIDIGITAL'
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[var(--line)] bg-[var(--canvas)] hover:bg-[var(--canvas-2)] text-[11px] font-medium text-[var(--ink)] disabled:opacity-45"
+                  >
+                    محاسبة وموظفي المتجر
                   </button>
                 </div>
                 <button
