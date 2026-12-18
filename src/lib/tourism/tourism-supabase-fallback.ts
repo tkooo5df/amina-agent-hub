@@ -316,38 +316,58 @@ export async function sbFindTourismListings(params: {
     if (error) return { ok: false, error: error.message };
 
     const q = (params.query || '').trim().toLowerCase();
-    const items = (data || [])
+    const matchedRows = (data || [])
       .filter((row) => {
         if (!q) return true;
         const t = row.title as Record<string, unknown> | string | undefined;
         const hay = `${row.id} ${row.slug || ''} ${pickLoc(t, 'ar')} ${pickLoc(t, 'fr')} ${pickLoc(t, 'en')}`.toLowerCase();
         return hay.includes(q);
       })
-      .slice(0, 25)
-      .map((row) => {
-        const imageUrls = extractImageUrls(row.images, row.cover_path);
-        const priceDzd =
-          params.kind === 'accommodation'
-            ? row.price_full
-            : params.kind === 'activity'
-              ? row.price_adult || row.group_price
-              : params.kind === 'dish'
-                ? row.price
+      .slice(0, 25);
+
+    const routePriceMap = new Map<string, { fee: number; feeMode: string }>();
+    if (params.kind === 'route' && matchedRows.length > 0) {
+      const routeIds = matchedRows.map((r) => String(r.id));
+      const { data: guides } = await admin
+        .from('route_guides')
+        .select('route_id, fee, fee_mode, is_default')
+        .in('route_id', routeIds);
+      for (const g of guides || []) {
+        const rid = String(g.route_id);
+        if (!routePriceMap.has(rid) || g.is_default) {
+          routePriceMap.set(rid, { fee: Number(g.fee || 0), feeMode: String(g.fee_mode || 'per_person') });
+        }
+      }
+    }
+
+    const items = matchedRows.map((row) => {
+      const imageUrls = extractImageUrls(row.images, row.cover_path);
+      const rg = routePriceMap.get(String(row.id));
+      const priceDzd =
+        params.kind === 'accommodation'
+          ? row.price_full
+          : params.kind === 'activity'
+            ? row.price_adult || row.group_price
+            : params.kind === 'dish'
+              ? row.price
+              : params.kind === 'route'
+                ? rg?.fee ?? null
                 : null;
-        return {
-          id: row.id,
-          slug: row.slug,
-          kind: params.kind,
-          title: pickLoc(row.title, locale),
-          status: row.status,
-          priceDzd,
-          commissionMode: row.commission_mode ?? null,
-          commissionValue: row.commission_value ?? null,
-          imagesCount: imageUrls.length,
-          imageUrls,
-          ...buildListingPreviewUrls(params.kind, String(row.id), String(row.slug || row.id))
-        };
-      });
+      return {
+        id: row.id,
+        slug: row.slug,
+        kind: params.kind,
+        title: pickLoc(row.title, locale),
+        status: row.status,
+        priceDzd,
+        ...(rg ? { pricingMode: rg.feeMode } : {}),
+        commissionMode: row.commission_mode ?? null,
+        commissionValue: row.commission_value ?? null,
+        imagesCount: imageUrls.length,
+        imageUrls,
+        ...buildListingPreviewUrls(params.kind, String(row.id), String(row.slug || row.id))
+      };
+    });
 
     return { ok: true, source: 'supabase_cloud', kind: params.kind, count: items.length, items };
   } catch (err) {
@@ -387,6 +407,19 @@ export async function sbGetTourismListingDetails(params: {
       return { ok: false, error: `No ${params.kind} found matching "${params.idOrSlugOrTitle}".` };
     }
     const imageUrls = extractImageUrls(row.images, row.cover_path);
+    let routeGuideFee: number | null = null;
+    let routeFeeMode: string | null = null;
+    if (params.kind === 'route') {
+      const { data: guides } = await createAdminClient()
+        .from('route_guides')
+        .select('fee, fee_mode, is_default')
+        .eq('route_id', String(row.id));
+      const chosen = (guides || []).find((g) => g.is_default) || (guides || [])[0];
+      if (chosen) {
+        routeGuideFee = Number(chosen.fee || 0);
+        routeFeeMode = String(chosen.fee_mode || 'per_person');
+      }
+    }
     return {
       ok: true,
       source: 'supabase_cloud',
@@ -398,7 +431,8 @@ export async function sbGetTourismListingDetails(params: {
       summary: row.summary || row.excerpt,
       description: row.description || row.content,
       status: row.status,
-      priceDzd: row.price_full ?? row.price_adult ?? row.price ?? row.group_price ?? null,
+      priceDzd: row.price_full ?? row.price_adult ?? row.price ?? row.group_price ?? routeGuideFee ?? null,
+      ...(routeFeeMode ? { pricingMode: routeFeeMode } : {}),
       commissionMode: row.commission_mode ?? null,
       commissionValue: row.commission_value ?? null,
       commissionBasis: row.commission_basis ?? null,
@@ -498,8 +532,8 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
     if (!titleRaw) return { ok: false, error: 'Title is required' };
 
     const parsedPrice = parseAlgerianDzdPrice(
-      (payload.priceDzd as number | string | undefined) ??
-        (payload.priceText as string | undefined) ??
+      (payload.priceText as string | undefined) ??
+        (payload.priceDzd as number | string | undefined) ??
         (payload.price as number | string | undefined)
     );
     const resolvedPriceDzd = parsedPrice.dzd;
@@ -625,7 +659,7 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
         fulfillment,
         delivery_fee: Number(payload.deliveryFeeDzd || 0),
         commission_mode: payload.commissionMode || 'fixed',
-        commission_value: Number(payload.commissionValue ?? 300),
+        commission_value: Number(payload.commissionValue ?? 0),
         commission_basis: payload.commissionBasis || 'per_booking',
         images: dbImages,
         status
@@ -638,16 +672,16 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
         description: trilingual.summary,
         ...(ksarId ? { ksar_id: ksarId } : {}),
         duration_minutes: Number(payload.durationMinutes || 180),
-        distance_km: payload.distanceMeters ? Number(payload.distanceMeters) / 1000 : 3.5,
+        distance_km: payload.distanceMeters ? Number((Number(payload.distanceMeters) / 1000).toFixed(2)) : 3.5,
         difficulty: String(payload.difficulty || 'easy'),
         languages: Array.isArray(payload.languages) ? payload.languages : ['ar', 'fr'],
         start_times: Array.isArray(payload.startTimes) ? payload.startTimes : ['09:00'],
-        min_group: Number(payload.minGuests || 2),
+        min_group: Number(payload.minGuests || 1),
         max_group: Number(payload.maxGuests || 15),
         transport_included: Boolean(payload.transportIncluded),
         commission_mode: payload.commissionMode || 'fixed',
-        commission_value: Number(payload.commissionValue ?? 1000),
-        commission_basis: payload.commissionBasis || 'per_booking',
+        commission_value: Number(payload.commissionValue ?? 0),
+        commission_basis: payload.commissionBasis || (payload.pricingMode === 'per_person' ? 'per_person' : 'per_booking'),
         images: dbImages,
         status
       };
@@ -662,6 +696,23 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
     const createdSlug = String((data as Record<string, unknown>).slug || slug);
     const amenitiesLinked =
       kind === 'accommodation' ? await linkAccommodationAmenities(id, payload.amenityHints) : 0;
+
+    if (kind === 'route' && resolvedPriceDzd && resolvedPriceDzd > 0) {
+      const guidePartnerId =
+        partnerId ||
+        (await admin.from('partners').select('id').eq('is_active', true).limit(1).maybeSingle()).data?.id;
+      if (guidePartnerId) {
+        await admin.from('route_guides').insert({
+          route_id: id,
+          partner_id: String(guidePartnerId),
+          fee_mode: String(payload.pricingMode || 'per_person'),
+          fee: resolvedPriceDzd,
+          group_size_included: Number(payload.maxGuests || 6),
+          extra_person_fee: Number(payload.extraGuestFeeDzd || 0),
+          is_default: true
+        });
+      }
+    }
     await writeAuditLog(String(payload.actor || 'amina-cloud'), 'create', table, id, {
       title: trilingual.title.ar,
       priceDzd: resolvedPriceDzd,
@@ -728,15 +779,17 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
     if (payload.commissionValue !== undefined) patch.commission_value = payload.commissionValue;
     if (payload.commissionBasis !== undefined) patch.commission_basis = payload.commissionBasis;
 
+    let routeUpdatedFeeDzd: number | null = null;
     if (payload.priceDzd !== undefined || payload.priceText !== undefined) {
       const parsedUpdatePrice = parseAlgerianDzdPrice(
-        (payload.priceDzd as number | string | undefined) ??
-          (payload.priceText as string | undefined)
+        (payload.priceText as string | undefined) ??
+          (payload.priceDzd as number | string | undefined)
       );
       if (parsedUpdatePrice.dzd && parsedUpdatePrice.dzd > 0) {
         if (kind === 'accommodation') patch.price_full = parsedUpdatePrice.dzd;
         else if (kind === 'activity') patch.price_adult = parsedUpdatePrice.dzd;
         else if (kind === 'dish') patch.price = parsedUpdatePrice.dzd;
+        else if (kind === 'route') routeUpdatedFeeDzd = parsedUpdatePrice.dzd;
       }
     }
 
@@ -848,6 +901,39 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
     }
 
     const updated = data as Record<string, unknown>;
+    if (kind === 'route' && (routeUpdatedFeeDzd !== null || payload.pricingMode !== undefined || payload.extraGuestFeeDzd !== undefined)) {
+      const { data: existingGuides } = await admin
+        .from('route_guides')
+        .select('partner_id, fee, fee_mode, is_default')
+        .eq('route_id', id);
+      const targetGuide = (existingGuides || []).find((g) => g.is_default) || (existingGuides || [])[0];
+      if (targetGuide) {
+        const guidePatch: Record<string, unknown> = {};
+        if (routeUpdatedFeeDzd !== null) guidePatch.fee = routeUpdatedFeeDzd;
+        if (payload.pricingMode !== undefined) guidePatch.fee_mode = String(payload.pricingMode);
+        if (payload.extraGuestFeeDzd !== undefined) guidePatch.extra_person_fee = Number(payload.extraGuestFeeDzd);
+        await admin
+          .from('route_guides')
+          .update(guidePatch)
+          .eq('route_id', id)
+          .eq('partner_id', String(targetGuide.partner_id));
+      } else if (routeUpdatedFeeDzd !== null) {
+        const guidePartnerId =
+          (payload.partnerName ? await resolvePartnerId(String(payload.partnerName)) : undefined) ||
+          (await admin.from('partners').select('id').eq('is_active', true).limit(1).maybeSingle()).data?.id;
+        if (guidePartnerId) {
+          await admin.from('route_guides').insert({
+            route_id: id,
+            partner_id: String(guidePartnerId),
+            fee_mode: String(payload.pricingMode || 'per_person'),
+            fee: routeUpdatedFeeDzd,
+            group_size_included: Number(payload.maxGuests || 6),
+            extra_person_fee: Number(payload.extraGuestFeeDzd || 0),
+            is_default: true
+          });
+        }
+      }
+    }
     const amenitiesLinked =
       kind === 'accommodation' && Array.isArray(payload.amenityHints)
         ? await linkAccommodationAmenities(id, payload.amenityHints)
@@ -863,7 +949,7 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
       slug: String(updated.slug || existing.slug),
       title: pickLoc(updated.title, (payload.locale as TourismLocale) || 'ar'),
       status: updated.status,
-      priceDzd: updated.price_full ?? updated.price_adult ?? updated.price ?? updated.group_price ?? null,
+      priceDzd: updated.price_full ?? updated.price_adult ?? updated.price ?? updated.group_price ?? routeUpdatedFeeDzd ?? null,
       priceHalfDzd: updated.price_half ?? null,
       commissionMode: updated.commission_mode ?? null,
       commissionValue: updated.commission_value ?? null,
@@ -892,6 +978,32 @@ export async function sbDeleteTourismListing(params: {
     }
     const table = KIND_TABLE[params.kind];
     const id = String(existing.id);
+
+    if (params.kind === 'accommodation') {
+      await Promise.all([
+        admin.from('accommodation_amenities').delete().eq('accommodation_id', id),
+        admin.from('price_rules').delete().eq('accommodation_id', id),
+        admin.from('addons').delete().eq('accommodation_id', id),
+        admin.from('calendar_slots').delete().eq('accommodation_id', id).is('booking_id', null)
+      ]);
+    } else if (params.kind === 'route') {
+      await Promise.all([
+        admin.from('route_guides').delete().eq('route_id', id),
+        admin.from('route_stops').delete().eq('route_id', id),
+        admin.from('addons').delete().eq('route_id', id),
+        admin.from('calendar_slots').delete().eq('route_id', id).is('booking_id', null)
+      ]);
+    } else if (params.kind === 'activity') {
+      await Promise.all([
+        admin.from('addons').delete().eq('activity_id', id),
+        admin.from('calendar_slots').delete().eq('activity_id', id).is('booking_id', null)
+      ]);
+    } else if (params.kind === 'dish') {
+      await Promise.all([
+        admin.from('addons').delete().eq('dish_id', id),
+        admin.from('calendar_slots').delete().eq('dish_id', id).is('booking_id', null)
+      ]);
+    }
 
     const { error } = await admin.from(table).delete().eq('id', id);
     if (error) {

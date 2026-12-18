@@ -132,10 +132,14 @@ export function prepareCreateListingExecution(
   const missingFields: string[] = [];
   const questionsAr: string[] = [];
 
-  if (kind === 'accommodation' || kind === 'activity' || kind === 'dish') {
+  if (kind === 'accommodation' || kind === 'activity' || kind === 'dish' || kind === 'route') {
     if (!priceResolved.dzd || priceResolved.dzd <= 0) {
       missingFields.push('priceDzd');
-      questionsAr.push('شحال السعر بالدينار الجزائري (مثلاً: 800 ألف / 8000 دج، ولا مليون / 10000 دج)؟');
+      questionsAr.push(
+        kind === 'route'
+          ? 'شحال سعر المسار بالدينار الجزائري (مثلاً 450 دج للشخص ولا 3000 دج للمجموعة)؟'
+          : 'شحال السعر بالدينار الجزائري (مثلاً: 800 ألف / 8000 دج، ولا مليون / 10000 دج)؟'
+      );
     }
   }
 
