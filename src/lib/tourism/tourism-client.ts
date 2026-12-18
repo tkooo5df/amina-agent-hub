@@ -94,7 +94,8 @@ async function withCloudFallback<T extends { ok?: boolean; status?: number }>(
     if (res && res.ok) return res;
     if (canUseSupabaseCloudFallback()) {
       const sbRes = await supabaseCall();
-      if (sbRes && (sbRes.ok || !res)) return sbRes;
+      const httpAuthOrMissing = res?.status === 401 || res?.status === 403 || res?.status === 404;
+      if (sbRes && (sbRes.ok || httpAuthOrMissing || !res)) return sbRes;
     }
     return res;
   } catch (err) {
