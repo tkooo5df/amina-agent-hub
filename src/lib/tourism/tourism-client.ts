@@ -373,8 +373,9 @@ export async function searchTourismPartners(params: {
 }
 
 export async function mutateTourismPartner(payload: {
-  action: 'toggle_active' | 'update';
-  partnerIdOrName: string;
+  action: 'create' | 'toggle_active' | 'update';
+  partnerIdOrName?: string;
+  kind?: 'supplier' | 'guide' | 'host' | 'chef';
   isActive?: boolean;
   displayName?: string;
   phone?: string;
@@ -388,7 +389,7 @@ export async function mutateTourismPartner(payload: {
   return withCloudFallback(
     () =>
       tourismRequest<Record<string, unknown>>('/partners', {
-        method: 'PATCH',
+        method: payload.action === 'create' ? 'POST' : 'PATCH',
         body: payload
       }),
     () => sbMutateTourismPartner(payload) as Promise<Record<string, unknown>>

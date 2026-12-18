@@ -192,6 +192,7 @@ export async function POST(req: Request) {
             locale,
             actor: 'agent-hub:web',
             defaultWorkspaceId: activeWorkspaceId || undefined,
+            stagedMediaUrls: stagedMedia,
             sessionNote: noteParts.join(' | ') || undefined
           }
         })) as unknown as AgentResultLike;
@@ -278,14 +279,16 @@ export async function POST(req: Request) {
         }
 
         if (
-          tr.toolName === 'publishToFacebookGroups' ||
-          tr.toolName === 'publishToSocialMedia' ||
-          tr.toolName === 'createAdminListing' ||
-          tr.toolName === 'addPhotosToListing'
+          (tr.toolName === 'publishToFacebookGroups' ||
+            tr.toolName === 'publishToSocialMedia' ||
+            tr.toolName === 'createAdminListing' ||
+            tr.toolName === 'addPhotosToListing' ||
+            (tr.toolName === 'updateAdminListing' &&
+              Array.isArray(output.imageUrls) &&
+              stagedMedia.some((u) => (output.imageUrls as string[]).includes(u)))) &&
+          output.ok === true
         ) {
-          if (output.ok === true) {
-            stagedMedia = [];
-          }
+          stagedMedia = [];
         }
 
         if (

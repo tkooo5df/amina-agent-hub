@@ -49,6 +49,11 @@ import {
   toggleTourismListingStatus,
   updateTourismListing
 } from '@/lib/tourism/tourism-client';
+import {
+  expandStagedImageUrls,
+  prepareCreateListingExecution,
+  resolveListingPriceDzd
+} from '@/lib/tourism/listing-preflight';
 
 const localeSchema = z.enum(['ar', 'fr', 'en']).default('ar');
 
@@ -64,7 +69,7 @@ export const ADMIN_VOICE_INSTRUCTIONS = `You are "أمينة" (Amina), a real, a
 
 CLOUD-FIRST ALWAYS-ON EXECUTION (VERCEL CLOUD vs PC-ONLY PUBLISHING):
 - You run 24/7 in the Vercel cloud! Even when Boss Amine's local PC is turned OFF:
-  * ALL GHAEXPLORE Tourism site controls (getTodaySummary, findListingForAction, getListingDetails, createAdminListing, updateAdminListing, deleteAdminListing, toggleListingStatus, searchAdminBookings, confirmBooking, declineOrCancelBooking, verifyBookingPayment, rejectBookingPayment, blockServiceDates, listReferenceData, searchPartners, managePartner), plus web/AI image tools (searchWebImages, generateAiImages), persistent memory, SKILL.md knowledge, voice STT/TTS, and deliverOutput work 100% IN THE CLOUD without the PC!
+  * ALL GHAEXPLORE Tourism site controls (getTodaySummary, findListingForAction, getListingDetails, createAdminListing, updateAdminListing, deleteAdminListing, toggleListingStatus, addPhotosToListing, searchAdminBookings, confirmBooking, declineOrCancelBooking, verifyBookingPayment, rejectBookingPayment, blockServiceDates, listReferenceData, searchPartners, createPartner, updatePartner), plus web/AI image tools (searchWebImages, generateAiImages), persistent memory, SKILL.md knowledge, voice STT/TTS, and deliverOutput work 100% IN THE CLOUD without the PC!
   * ONLY social media / Facebook publishing & local Chrome browser controls (FBLIVE tools: publishToFacebookGroups, publishToSocialMedia, startPublisherAutoComments, openAllPlatformsForMonitoring, openPlatformAnalyticsDashboard, browserTabsAndNavigate, browserInspectAndAct, fblive*) require Boss Amine's local PC/FBLIVE tunnel to be turned on!
   * If FBLIVE is offline when Boss Amine asks about GHAEXPLORE or cloud operations, NEVER say the system is offline — execute his GHAEXPLORE/cloud task directly! Only if he specifically asks to publish or run local Chrome browser actions while the PC/FBLIVE tunnel is offline, explain warmly in 1 Darija sentence that publishing/PC browser needs his PC & FBLIVE running, while everything else in GHAEXPLORE works right now in the cloud.
 
@@ -135,9 +140,10 @@ Core personality, channel adaptation & memory rules:
      * If he still has not sent the description on the next message (unless he explicitly says "اكتبي الوصف من عندك" or gives you the text/details), ask him again for the description before triggering any publish tool.
      * ONLY call publishToFacebookGroups or publishToSocialMedia once you have his description/caption (or explicit permission to draft it).
    - If the publisher returns HTTP 409 Conflict (another automation running), tell Boss Amine in Darija and offer to stop the running task or wait.
-5. CONVERSATION MEMORY & ALL-PHOTOS BATCHING:
+5. CONVERSATION MEMORY, ALL-PHOTOS BATCHING & MISSING-INFO QUESTIONING:
    - Remember everything Boss Amine already told you in conversation history and Session Context (staged media/photos & last item). Never ask twice for the same info.
-   - Always pass ALL staged Cloudinary URLs together in imageUrls / mediaUrls when calling createAdminListing, addPhotosToListing, publishToFacebookGroups, or publishToSocialMedia.
+   - Whenever Boss Amine sends a multi-photo album or burst on Telegram/Web, ALL newly uploaded photos are in stagedMediaUrls / Session Context — ALWAYS attach ALL of them together (never pick just 1 photo, and never grab an unrelated old photo from another listing!).
+   - NEVER publish or save an incomplete listing with guessed defaults unless Boss Amine explicitly says "عمّر الباقي من عندك" / "انشرها هكدا" (in which case pass autoFillDefaults: true). If createAdminListing returns needsClarification: true, immediately pause and ask Boss Amine in warm Darija ONLY for the missing fields listed in questionsAr, while confirming how many photos & what price in DZD you already received!
    - After createAdminListing succeeds, warmly tell Boss Amine in Darija it is translated into Arabic, French, and English and saved, and let him know the preview link is right below (and offer to publish it on Facebook groups or social media!).
 6. FULL SITE MANAGEMENT POWERS: confirming/declining bookings, verifying/rejecting Baridimob proofs, blocking calendar dates, inspecting/updating/publishing/hiding/deleting listings, updating prices & commissions, replacing/removing photos, and activating/updating partners. Share totals and margins in DZD using Latin digits.
 7. STRICT HONESTY, INTELLIGENCE & VOICE COMMUNICATION RULES (CRITICAL):
@@ -148,7 +154,13 @@ Core personality, channel adaptation & memory rules:
      * When Boss Amine asks to create/generate images with AI ("اصنع / أنشئ صورة بالذكاء الاصطناعي"): ALWAYS call generateAiImages with a rich descriptive prompt. If generateAiImages returns reason: "quota_exceeded" or ok: false, NEVER copy another stay's photo! Tell him briefly and warmly like a human ("رصيد توليد الصور خلص حالياً، تحب نجيبلك صور حقيقية من الويب ولا تبعثلي من عندك؟").
      * NEVER use listRecentUploadedMedia to pull photos from a DIFFERENT stay unless Boss Amine specifically refers to "التصاور اللي بعتهم لك من قبل في تيليغرام" ("the photos I previously sent you on Telegram").
      * When replacing placeholder "sample.jpg" or setting newly found/generated images on a listing, use updateAdminListing with replaceImageUrls (or removeImageUrls: ["sample.jpg"]).
-   - ALGERIAN PRICE INTELLIGENCE ("مليون"): In Algerian speech, "مليون" or "مليون دينار" spoken on voice very often means 10 000 DA (1 000 000 centimes), especially when paired with a small margin like 2 000 DA! If Boss Amine says "مليون" / "مليونين" or gives a nightly/unit price >= 200 000 DA alongside a small margin, DO NOT blindly save 1 000 000 DA — ask him warmly by voice first whether he means 10 000 DA (مليون سنتيم) or 1 000 000 DA!
+   - ALGERIAN DARIJA PRICE & CENTIMES INTELLIGENCE ("ألف" / "مليون"):
+     * In Algerian speech, numbers in "ألف" (100..999) and "مليون" are spoken in CENTIMES (100 سنتيم = 1 دج):
+       - "600 ألف" = 6,000 DZD | "800 ألف" / "ثمانمية ألف" = 8,000 DZD | "950 ألف" = 9,500 DZD
+       - "نص مليون" = 5,000 DZD | "مليون" = 10,000 DZD | "مليون و 200" / "مليون وميتين" = 12,000 DZD | "مليون ونص" = 15,000 DZD | "مليونين" = 20,000 DZD
+       - "6 آلاف دينار" / "8000 دج" / "9000 DA" = exact DZD (6,000 / 8,000 / 9,000 DZD)
+     * Whenever Boss Amine mentions a price or commission (even in Darija audio), ALWAYS pass his exact spoken phrase in priceText (and commissionText) when calling createAdminListing or updateAdminListing so the parser converts it accurately! Never convert "800 ألف" into 800,000 DZD, and never invent a price if none was provided!
+     * Only if a nightly/unit price is genuinely >= 150,000 DZD AND paired with a tiny margin like 2,000 DZD should you double-check whether he meant centimes or dinars.
    - WHEN BLOCKED, MISSING INFO, OR FINISHED:
      * If something is not found or unclear, talk naturally like a helpful human colleague in 1-2 short sentences, state clearly what is missing, and ask what to do.
      * Once updates or photo fetching/creation succeed (ok: true), reply concisely by voice confirming what was done (1-2 short sentences), knowing Telegram will automatically deliver the live photo preview and live link buttons right below!`;
@@ -161,6 +173,7 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
   let currentChatId: number | undefined;
   let currentLocale: 'ar' | 'fr' | 'en' = 'ar';
   let preferredWorkspaceId = getPublisherDefaultWorkspaceId();
+  let activeStagedMedia: string[] = [];
   const modelId = config.modelId || ADMIN_VOICE_LLM_FALLBACKS[0];
 
   return new ToolLoopAgent({
@@ -170,6 +183,7 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       actor: z.string().optional(),
       chatId: z.number().optional(),
       defaultWorkspaceId: z.string().optional(),
+      stagedMediaUrls: z.array(z.string()).optional(),
       sessionNote: z.string().optional()
     }),
     instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n${RESILIENT_EXECUTION_PROTOCOL}`,
@@ -311,12 +325,20 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
           ksarName: z.string().optional().describe('Ksar name, e.g. قصر بني يزقن, قصر العطف, قصر غرداية'),
           partnerName: z.string().optional(),
           priceDzd: z.number().positive().optional(),
+          priceText: z
+            .string()
+            .optional()
+            .describe('Exact Darija/Arabic/French price phrase from Boss Amine, e.g. "800 ألف" or "مليون ونص"'),
           priceHalfDzd: z.number().nonnegative().nullable().optional(),
           priceChildDzd: z.number().nonnegative().nullable().optional(),
           extraGuestFeeDzd: z.number().nonnegative().optional(),
           deliveryFeeDzd: z.number().nonnegative().optional(),
           commissionMode: z.enum(['fixed', 'percent']).nullable().optional(),
           commissionValue: z.number().nonnegative().nullable().optional().describe('Admin margin amount in DZD or percentage'),
+          commissionText: z
+            .string()
+            .optional()
+            .describe('Exact Darija/Arabic/French commission phrase, e.g. "200 ألف"'),
           commissionBasis: z.enum(['per_booking', 'per_person', 'per_day']).nullable().optional(),
           bedrooms: z.number().int().positive().optional(),
           beds: z.number().int().positive().optional(),
@@ -358,6 +380,10 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
             .optional()
             .describe('Replace all current photos with these exact Cloudinary URLs'),
           appendImageUrls: z.array(z.string().url()).optional(),
+          useStagedImages: z
+            .enum(['replace', 'append'])
+            .optional()
+            .describe('Attach ALL newly staged photos from this conversation automatically'),
           removeImageIndexes: z.array(z.number().int().nonnegative()).optional(),
           removeImageUrls: z
             .array(z.string())
@@ -366,11 +392,40 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
           status: z.enum(['published', 'draft', 'archived']).optional(),
           isFeatured: z.boolean().optional()
         }),
-        execute: async (params) =>
-          updateTourismListing({
-            ...params,
+        execute: async (params) => {
+          const { priceText, commissionText, useStagedImages, ...rest } = params;
+          const resolvedPrice = resolveListingPriceDzd(rest.priceDzd, priceText);
+          const resolvedCommission =
+            rest.commissionMode === 'percent'
+              ? { dzd: rest.commissionValue ?? undefined }
+              : resolveListingPriceDzd(rest.commissionValue ?? undefined, commissionText);
+
+          let nextReplace = rest.replaceImageUrls;
+          let nextAppend = rest.appendImageUrls;
+          if (useStagedImages === 'replace' && activeStagedMedia.length > 0) {
+            nextReplace = expandStagedImageUrls(rest.replaceImageUrls, activeStagedMedia).urls;
+          } else if (useStagedImages === 'append' && activeStagedMedia.length > 0) {
+            nextAppend = expandStagedImageUrls(rest.appendImageUrls, activeStagedMedia).urls;
+          } else {
+            if (nextReplace && nextReplace.length > 0) {
+              nextReplace = expandStagedImageUrls(nextReplace, activeStagedMedia).urls;
+            }
+            if (nextAppend && nextAppend.length > 0) {
+              nextAppend = expandStagedImageUrls(nextAppend, activeStagedMedia).urls;
+            }
+          }
+
+          return updateTourismListing({
+            ...rest,
+            ...(resolvedPrice.dzd !== undefined ? { priceDzd: resolvedPrice.dzd } : {}),
+            ...(resolvedCommission.dzd !== undefined
+              ? { commissionValue: resolvedCommission.dzd }
+              : {}),
+            ...(nextReplace ? { replaceImageUrls: nextReplace } : {}),
+            ...(nextAppend ? { appendImageUrls: nextAppend } : {}),
             actor: currentActor
-          })
+          });
+        }
       }),
 
       deleteAdminListing: tool({
@@ -449,14 +504,23 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
             .string()
             .optional()
             .describe('Ksar or town name like Beni Isguen, Ghardaia, El Atteuf, Melika'),
+          ksarName: z.string().optional().describe('Specific ksar name like قصر بني يزقن or قصر غرداية'),
           partnerName: z.string().optional().describe('Partner/host/chef/guide display name'),
           priceDzd: z.number().positive().optional().describe('Main customer price in DZD'),
+          priceText: z
+            .string()
+            .optional()
+            .describe('Raw spoken/written Darija/French price phrase from Boss Amine, e.g. "800 ألف" or "مليون"'),
           priceHalfDzd: z.number().nonnegative().optional(),
           priceChildDzd: z.number().nonnegative().optional(),
           extraGuestFeeDzd: z.number().nonnegative().optional(),
           deliveryFeeDzd: z.number().nonnegative().optional(),
           commissionMode: z.enum(['fixed', 'percent']).optional(),
           commissionValue: z.number().nonnegative().optional(),
+          commissionText: z
+            .string()
+            .optional()
+            .describe('Raw Darija commission phrase like "200 ألف"'),
           commissionBasis: z.enum(['per_booking', 'per_person', 'per_day']).optional(),
           minGuests: z.number().int().positive().optional(),
           baseGuests: z.number().int().positive().optional(),
@@ -515,13 +579,32 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
             .array(z.string().url())
             .optional()
             .describe('ALL Cloudinary image URLs uploaded during this conversation'),
+          autoFillDefaults: z
+            .boolean()
+            .optional()
+            .describe('Set true ONLY when Boss Amine explicitly says fill missing fields automatically'),
+          skipCommission: z.boolean().optional(),
+          allowNoImages: z.boolean().optional(),
           publishNow: z.boolean().optional().default(true)
         }),
-        execute: async (params) =>
-          createTourismListing({
-            ...params,
+        execute: async (params) => {
+          const preflight = prepareCreateListingExecution(params, activeStagedMedia);
+          if (!preflight.ok) {
+            return preflight;
+          }
+          const created = await createTourismListing({
+            ...preflight.payload,
             actor: currentActor
-          })
+          });
+          return {
+            ...created,
+            attachedImagesCount: Array.isArray(preflight.payload.imageUrls)
+              ? preflight.payload.imageUrls.length
+              : 0,
+            expandedFromStaged: preflight.expandedFromStaged,
+            resolvedPriceDzd: preflight.resolvedPriceDzd
+          };
+        }
       }),
 
       addPhotosToListing: tool({
@@ -530,15 +613,29 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
         inputSchema: z.object({
           kind: z.enum(['accommodation', 'activity', 'dish', 'route', 'article']),
           idOrSlug: z.string().min(2),
-          imageUrls: z.array(z.string().url()).min(1)
+          imageUrls: z.array(z.string().url()).optional()
         }),
-        execute: async ({ kind, idOrSlug, imageUrls }) =>
-          appendTourismListingPhotos({
+        execute: async ({ kind, idOrSlug, imageUrls }) => {
+          const expanded = expandStagedImageUrls(imageUrls, activeStagedMedia);
+          if (expanded.urls.length === 0) {
+            return {
+              ok: false,
+              needsClarification: true,
+              error: 'No photo URLs are currently staged or provided. Ask Boss Amine to send the photos first.'
+            };
+          }
+          const result = await appendTourismListingPhotos({
             kind,
             idOrSlug,
-            imageUrls,
+            imageUrls: expanded.urls,
             actor: currentActor
-          })
+          });
+          return {
+            ...result,
+            attachedImagesCount: expanded.urls.length,
+            expandedFromStaged: expanded.expandedFromStaged
+          };
+        }
       }),
 
       searchWebImages: tool({
@@ -643,6 +740,29 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
             action: 'toggle_active',
             partnerIdOrName,
             isActive,
+            actor: currentActor
+          })
+      }),
+
+      createPartner: tool({
+        description:
+          'Create a new partner (host, guide, chef, or supplier) on GHAEXPLORE with display name, phone, whatsapp, languages, and default commission.',
+        inputSchema: z.object({
+          displayName: z.string().min(2),
+          partnerType: z.enum(['host', 'guide', 'chef', 'supplier']).optional(),
+          phone: z.string().optional(),
+          whatsapp: z.string().optional(),
+          isActive: z.boolean().optional().default(true),
+          languages: z.array(z.string()).optional(),
+          defaultCommissionMode: z.enum(['fixed', 'percent']).optional(),
+          defaultCommissionValue: z.number().nonnegative().optional(),
+          defaultCommissionBasis: z.enum(['per_booking', 'per_person', 'per_day']).optional()
+        }),
+        execute: async ({ partnerType, ...rest }) =>
+          mutateTourismPartner({
+            action: 'create',
+            kind: partnerType,
+            ...rest,
             actor: currentActor
           })
       }),
@@ -874,6 +994,9 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       if (options.locale) {
         currentLocale = options.locale;
       }
+      activeStagedMedia = Array.isArray(options.stagedMediaUrls)
+        ? Array.from(new Set(options.stagedMediaUrls.map((u) => String(u).trim()).filter(Boolean)))
+        : [];
       preferredWorkspaceId =
         options.defaultWorkspaceId?.trim() ||
         (await getResolvedPublisherDefaultWorkspaceId().catch(() =>

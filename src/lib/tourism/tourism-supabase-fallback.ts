@@ -4,6 +4,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { generateText } from 'ai';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
+import { parseAlgerianDzdPrice } from '@/lib/tourism/price-parser';
 import type { TourismHubOverviewResponse, TourismOperationalSnapshot } from '@/lib/tourism/tourism-client';
 import type { AdminCreatableKind, ContentStatus, ServiceType, TourismLocale } from '@/types/shared';
 
@@ -264,11 +265,13 @@ export async function sbFetchTourismHubOverview(
 export async function sbFetchTourismReferenceData(locale: TourismLocale = 'ar') {
   try {
     const admin = createAdminClient();
-    const [locRes, ksarRes, partRes, amenRes] = await Promise.all([
+    const [locRes, ksarRes, partRes, amenRes, faqRes, slotRes] = await Promise.all([
       admin.from('locations').select('id,slug,name,is_active').order('sort_order', { ascending: true }),
       admin.from('ksour').select('id,slug,name,location_id,status').order('sort_order', { ascending: true }),
       admin.from('partners').select('id,kind,display_name,phone,whatsapp,default_commission_mode,default_commission_value,default_commission_basis,is_active'),
-      admin.from('amenities').select('id,code,icon,category,name').order('sort_order', { ascending: true })
+      admin.from('amenities').select('id,code,icon,category,name').order('sort_order', { ascending: true }),
+      admin.from('faqs').select('*').limit(30),
+      admin.from('calendar_slots').select('id,accommodation_id,activity_id,dish_id,route_id,day,half,source,note').gte('day', new Date().toISOString().split('T')[0]).limit(60)
     ]);
     return {
       ok: true,
@@ -276,7 +279,9 @@ export async function sbFetchTourismReferenceData(locale: TourismLocale = 'ar') 
       locations: (locRes.data || []).map((l) => ({ id: l.id, slug: l.slug, name: pickLoc(l.name, locale) })),
       ksour: (ksarRes.data || []).map((k) => ({ id: k.id, slug: k.slug, name: pickLoc(k.name, locale), locationId: k.location_id })),
       partners: partRes.data || [],
-      amenities: (amenRes.data || []).map((a) => ({ id: a.id, code: a.code, category: a.category, name: pickLoc(a.name, locale) }))
+      amenities: (amenRes.data || []).map((a) => ({ id: a.id, code: a.code, category: a.category, name: pickLoc(a.name, locale) })),
+      faqs: faqRes.data || [],
+      upcomingBlockedOrBookedSlots: slotRes.data || []
     };
   } catch (err) {
     return { ok: false, error: mapSupabaseTableError(err) };
@@ -448,6 +453,42 @@ async function resolvePartnerId(partnerName?: string): Promise<string | undefine
   return found?.id;
 }
 
+async function linkAccommodationAmenities(accommodationId: string, hints: unknown): Promise<number> {
+  if (!Array.isArray(hints) || hints.length === 0) return 0;
+  const admin = createAdminClient();
+  const { data: allAmenities } = await admin.from('amenities').select('id,code,name');
+  if (!allAmenities?.length) return 0;
+
+  const matchedIds = new Set<string>();
+  const cleanHints = hints.map((h) => String(h).trim().toLowerCase()).filter(Boolean);
+
+  for (const am of allAmenities) {
+    const hay = `${am.code || ''} ${pickLoc(am.name, 'ar')} ${pickLoc(am.name, 'fr')} ${pickLoc(am.name, 'en')}`.toLowerCase();
+    for (const h of cleanHints) {
+      if (
+        hay.includes(h) ||
+        (h === 'wifi' && /واي فاي|ويفي|wi-?fi/.test(hay)) ||
+        (h === 'ac' && /تكييف|كليماتيزور|climat/.test(hay)) ||
+        (h === 'kitchen' && /مطبخ|كوزينة|cuisine/.test(hay)) ||
+        (h === 'parking' && /موقف|باركينغ|stationnement/.test(hay)) ||
+        (h === 'pool' && /مسبح|بيسين|piscine/.test(hay))
+      ) {
+        matchedIds.add(String(am.id));
+      }
+    }
+  }
+
+  if (matchedIds.size === 0) return 0;
+  await admin.from('accommodation_amenities').delete().eq('accommodation_id', accommodationId);
+  await admin.from('accommodation_amenities').insert(
+    Array.from(matchedIds).map((amenity_id) => ({
+      accommodation_id: accommodationId,
+      amenity_id
+    }))
+  );
+  return matchedIds.size;
+}
+
 export async function sbCreateTourismListing(payload: Record<string, unknown>) {
   try {
     const admin = createAdminClient();
@@ -455,6 +496,24 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
     const table = KIND_TABLE[kind];
     const titleRaw = String(payload.title || '').trim();
     if (!titleRaw) return { ok: false, error: 'Title is required' };
+
+    const parsedPrice = parseAlgerianDzdPrice(
+      (payload.priceDzd as number | string | undefined) ??
+        (payload.priceText as string | undefined) ??
+        (payload.price as number | string | undefined)
+    );
+    const resolvedPriceDzd = parsedPrice.dzd;
+    if (
+      (kind === 'accommodation' || kind === 'activity' || kind === 'dish') &&
+      (!resolvedPriceDzd || resolvedPriceDzd <= 0)
+    ) {
+      return {
+        ok: false,
+        needsClarification: true,
+        missingFields: ['priceDzd'],
+        error: `Price in DZD is missing or invalid for ${kind}. Ask Boss Amine for the exact price first.`
+      };
+    }
 
     const notesRaw = String(payload.notes || titleRaw).trim();
     const trilingual = await translateTrilingual(titleRaw, notesRaw);
@@ -468,7 +527,7 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
       payload.partnerName ? String(payload.partnerName) : undefined
     );
     const imageUrls = Array.isArray(payload.imageUrls)
-      ? payload.imageUrls.map(String).filter((u) => /^https?:\/\//i.test(u))
+      ? Array.from(new Set(payload.imageUrls.map(String).filter((u) => /^https?:\/\//i.test(u))))
       : [];
     const dbImages = toDbImageObjects(imageUrls, trilingual.title.ar);
 
@@ -493,6 +552,9 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
         title: trilingual.title,
         summary: trilingual.summary,
         description: trilingual.summary,
+        ...(payload.houseRulesNote
+          ? { house_rules: { ar: String(payload.houseRulesNote), fr: String(payload.houseRulesNote), en: String(payload.houseRulesNote) } }
+          : {}),
         ...(locationId ? { location_id: locationId } : {}),
         ...(ksarId ? { ksar_id: ksarId } : {}),
         ...(partnerId ? { partner_id: partnerId } : {}),
@@ -508,7 +570,7 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
           : ['family', 'couple'],
         check_in_time: String(payload.checkInTime || '14:00'),
         check_out_time: String(payload.checkOutTime || '11:00'),
-        price_full: Number(payload.priceDzd || 8000),
+        price_full: resolvedPriceDzd,
         ...(payload.priceHalfDzd !== undefined ? { price_half: Number(payload.priceHalfDzd) } : {}),
         extra_guest_fee_full: Number(payload.extraGuestFeeDzd || 0),
         min_days: Number(payload.minDays || 1),
@@ -534,7 +596,7 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
         min_participants: Number(payload.minGuests || 1),
         max_participants: Number(payload.maxGuests || 12),
         price_mode: String(payload.pricingMode || 'per_person'),
-        price_adult: Number(payload.priceDzd || 2500),
+        price_adult: resolvedPriceDzd,
         ...(payload.priceChildDzd !== undefined ? { price_child: Number(payload.priceChildDzd) } : {}),
         commission_mode: payload.commissionMode || 'fixed',
         commission_value: Number(payload.commissionValue ?? 500),
@@ -555,7 +617,7 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
         description: trilingual.summary,
         ...(locationId ? { location_id: locationId } : {}),
         ...(partnerId ? { partner_id: partnerId } : {}),
-        price: Number(payload.priceDzd || 1200),
+        price: resolvedPriceDzd,
         serves: Number(payload.baseGuests || 2),
         prep_hours: Number(payload.prepHours || 3),
         spice_level: Number(payload.spiceLevel || 1),
@@ -598,8 +660,13 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
 
     const id = String((data as Record<string, unknown>).id);
     const createdSlug = String((data as Record<string, unknown>).slug || slug);
+    const amenitiesLinked =
+      kind === 'accommodation' ? await linkAccommodationAmenities(id, payload.amenityHints) : 0;
     await writeAuditLog(String(payload.actor || 'amina-cloud'), 'create', table, id, {
       title: trilingual.title.ar,
+      priceDzd: resolvedPriceDzd,
+      imagesCount: imageUrls.length,
+      amenitiesLinked,
       status
     });
 
@@ -611,6 +678,11 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
       slug: createdSlug,
       title: trilingual.title.ar,
       status,
+      priceDzd: resolvedPriceDzd ?? null,
+      commissionMode: (data as Record<string, unknown>).commission_mode ?? null,
+      commissionValue: (data as Record<string, unknown>).commission_value ?? null,
+      amenitiesLinked,
+      imagesCount: imageUrls.length,
       imageUrls,
       ...buildListingPreviewUrls(kind, id, createdSlug)
     };
@@ -656,10 +728,16 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
     if (payload.commissionValue !== undefined) patch.commission_value = payload.commissionValue;
     if (payload.commissionBasis !== undefined) patch.commission_basis = payload.commissionBasis;
 
-    if (payload.priceDzd !== undefined) {
-      if (kind === 'accommodation') patch.price_full = Number(payload.priceDzd);
-      else if (kind === 'activity') patch.price_adult = Number(payload.priceDzd);
-      else if (kind === 'dish') patch.price = Number(payload.priceDzd);
+    if (payload.priceDzd !== undefined || payload.priceText !== undefined) {
+      const parsedUpdatePrice = parseAlgerianDzdPrice(
+        (payload.priceDzd as number | string | undefined) ??
+          (payload.priceText as string | undefined)
+      );
+      if (parsedUpdatePrice.dzd && parsedUpdatePrice.dzd > 0) {
+        if (kind === 'accommodation') patch.price_full = parsedUpdatePrice.dzd;
+        else if (kind === 'activity') patch.price_adult = parsedUpdatePrice.dzd;
+        else if (kind === 'dish') patch.price = parsedUpdatePrice.dzd;
+      }
     }
 
     if (kind === 'accommodation') {
@@ -677,6 +755,45 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
       if (payload.allowedGroups !== undefined) patch.allowed_groups = payload.allowedGroups;
       if (payload.childrenAllowed !== undefined) patch.children_allowed = payload.childrenAllowed;
       if (payload.infantsAllowed !== undefined) patch.infants_allowed = payload.infantsAllowed;
+    } else if (kind === 'activity') {
+      if (payload.category !== undefined) patch.category = payload.category;
+      if (payload.durationMinutes !== undefined) patch.duration_minutes = payload.durationMinutes;
+      if (payload.difficulty !== undefined) patch.difficulty = payload.difficulty;
+      if (payload.languages !== undefined) patch.languages = payload.languages;
+      if (payload.startTimes !== undefined) patch.start_times = payload.startTimes;
+      if (payload.pricingMode !== undefined) patch.price_mode = payload.pricingMode;
+      if (payload.priceChildDzd !== undefined) patch.price_child = payload.priceChildDzd;
+      if (payload.minGuests !== undefined) patch.min_participants = payload.minGuests;
+      if (payload.maxGuests !== undefined) patch.max_participants = payload.maxGuests;
+    } else if (kind === 'dish') {
+      if (payload.category !== undefined) patch.category = payload.category;
+      if (payload.deliveryFeeDzd !== undefined) patch.delivery_fee = payload.deliveryFeeDzd;
+      if (payload.prepHours !== undefined) patch.prep_hours = payload.prepHours;
+      if (payload.spiceLevel !== undefined) patch.spice_level = payload.spiceLevel;
+      if (payload.dietaryTags !== undefined) patch.dietary = payload.dietaryTags;
+      if (payload.servingUnit !== undefined) patch.unit = payload.servingUnit;
+      if (
+        payload.fulfillmentDineIn !== undefined ||
+        payload.fulfillmentPickup !== undefined ||
+        payload.fulfillmentDelivery !== undefined
+      ) {
+        const nextFul: string[] = [];
+        if (payload.fulfillmentDineIn) nextFul.push('dine_in');
+        if (payload.fulfillmentPickup) nextFul.push('pickup');
+        if (payload.fulfillmentDelivery) nextFul.push('delivery');
+        if (nextFul.length > 0) patch.fulfillment = nextFul;
+      }
+    } else if (kind === 'route') {
+      if (payload.durationMinutes !== undefined) patch.duration_minutes = payload.durationMinutes;
+      if (payload.distanceMeters !== undefined) patch.distance_km = Number(payload.distanceMeters) / 1000;
+      if (payload.difficulty !== undefined) patch.difficulty = payload.difficulty;
+      if (payload.languages !== undefined) patch.languages = payload.languages;
+      if (payload.startTimes !== undefined) patch.start_times = payload.startTimes;
+      if (payload.transportIncluded !== undefined) patch.transport_included = payload.transportIncluded;
+    } else if (kind === 'article') {
+      if (payload.category !== undefined) patch.category = payload.category;
+      if (payload.tags !== undefined) patch.tags = payload.tags;
+      if (payload.authorName !== undefined) patch.author_name = payload.authorName;
     }
 
     if (payload.locationName || payload.ksarName) {
@@ -731,6 +848,10 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
     }
 
     const updated = data as Record<string, unknown>;
+    const amenitiesLinked =
+      kind === 'accommodation' && Array.isArray(payload.amenityHints)
+        ? await linkAccommodationAmenities(id, payload.amenityHints)
+        : undefined;
     const updatedUrls = extractImageUrls(updated.images, updated.cover_path);
     await writeAuditLog(String(payload.actor || 'amina-cloud'), 'update', table, id, patch);
 
@@ -742,6 +863,13 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
       slug: String(updated.slug || existing.slug),
       title: pickLoc(updated.title, (payload.locale as TourismLocale) || 'ar'),
       status: updated.status,
+      priceDzd: updated.price_full ?? updated.price_adult ?? updated.price ?? updated.group_price ?? null,
+      priceHalfDzd: updated.price_half ?? null,
+      commissionMode: updated.commission_mode ?? null,
+      commissionValue: updated.commission_value ?? null,
+      commissionBasis: updated.commission_basis ?? null,
+      ...(amenitiesLinked !== undefined ? { amenitiesLinked } : {}),
+      imagesCount: updatedUrls.length,
       imageUrls: updatedUrls,
       ...buildListingPreviewUrls(kind, id, String(updated.slug || existing.slug))
     };
@@ -912,8 +1040,9 @@ export async function sbSearchTourismPartners(params: {
 }
 
 export async function sbMutateTourismPartner(payload: {
-  action: 'toggle_active' | 'update';
-  partnerIdOrName: string;
+  action: 'create' | 'toggle_active' | 'update';
+  partnerIdOrName?: string;
+  kind?: 'supplier' | 'guide' | 'host' | 'chef';
   isActive?: boolean;
   displayName?: string;
   phone?: string;
@@ -926,7 +1055,31 @@ export async function sbMutateTourismPartner(payload: {
 }) {
   try {
     const admin = createAdminClient();
-    const target = payload.partnerIdOrName.trim();
+    if (payload.action === 'create') {
+      const name = String(payload.displayName || payload.partnerIdOrName || '').trim();
+      if (!name) return { ok: false, error: 'displayName is required to create a partner' };
+      const { data: created, error } = await admin
+        .from('partners')
+        .insert({
+          kind: payload.kind || 'supplier',
+          display_name: name,
+          phone: payload.phone || null,
+          whatsapp: payload.whatsapp || payload.phone || null,
+          languages: payload.languages || ['ar', 'fr'],
+          default_commission_mode: payload.defaultCommissionMode || 'fixed',
+          default_commission_value: payload.defaultCommissionValue ?? 1500,
+          default_commission_basis: payload.defaultCommissionBasis || 'per_booking',
+          is_active: payload.isActive !== false
+        })
+        .select('*')
+        .single();
+      if (error) return { ok: false, error: error.message };
+      await writeAuditLog(payload.actor || 'amina-cloud', 'create_partner', 'partners', String(created.id), created);
+      return { ok: true, source: 'supabase_cloud', partner: created };
+    }
+
+    const target = (payload.partnerIdOrName || payload.displayName || '').trim();
+    if (!target) return { ok: false, error: 'partnerIdOrName is required' };
     const { data: list } = await admin.from('partners').select('*');
     const found = (list || []).find(
       (p) => p.id === target || String(p.display_name || '').toLowerCase().includes(target.toLowerCase())

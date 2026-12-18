@@ -21,6 +21,7 @@ import {
   flushTelegramSessionToDb,
   getTelegramSession,
   hydrateTelegramSessionFromDb,
+  recordFreshUploadedPhotoBatch,
   recordUploadedMediaHistory,
   resetTelegramSession,
   saveTelegramSession,
@@ -271,9 +272,9 @@ export async function handleDistributedServerlessPhotoBatch(params: {
   }
 
   // 3. Leader waits until ALL sibling uploads finish AND quiet settle window passes
-  const settleQuietMs = params.mediaGroupId ? 1900 : 2500;
+  const settleQuietMs = params.mediaGroupId ? 2800 : 3000;
   const pollIntervalMs = 550;
-  const maxWaitMs = 15000;
+  const maxWaitMs = 22000;
   const waitStartMs = Date.now();
 
   let readyRows: Array<{ key: string; url: string; caption: string; messageId: number }> = [];
@@ -347,16 +348,18 @@ export async function handleDistributedServerlessPhotoBatch(params: {
 
   const urls = readyRows.map((x) => x.url);
   const captions = readyRows.map((x) => x.caption).filter(Boolean);
-  const session = await hydrateTelegramSessionFromDb(params.chatId, botKey);
-  const mergedPhotos = Array.from(new Set([...session.uploadedPhotos, ...urls]));
-  saveTelegramSession(params.chatId, { uploadedPhotos: mergedPhotos }, botKey);
+  await hydrateTelegramSessionFromDb(params.chatId, botKey);
+  const activePhotos = recordFreshUploadedPhotoBatch(params.chatId, urls, {
+    botKey,
+    replaceStale: Boolean(params.mediaGroupId) || urls.length >= 2
+  });
   await flushTelegramSessionToDb(params.chatId, botKey);
 
   const captionText = captions.join('\n').trim();
   const locale = captionText ? detectLanguageFromText(captionText) : 'ar';
   const promptText = captionText
-    ? `${captionText}\n[Uploaded ${urls.length} photo(s) now; total staged photos (${mergedPhotos.length}): ${mergedPhotos.join(', ')}]`
-    : `تم إرسال ${urls.length} صور جديدة بدون وصف أو كابشن بعد (DO NOT publish or create a listing yet — confirm receipt and ask Boss Amine warmly for the description/caption and destination!).\n[Uploaded ${urls.length} photo(s) now; total staged photos (${mergedPhotos.length}): ${mergedPhotos.join(', ')}]`;
+    ? `${captionText}\n[New photos uploaded (${urls.length}); active staged batch (${activePhotos.length}): ${activePhotos.join(', ')}]`
+    : `تم إرسال ${urls.length} صورة جديدة (العدد الإجمالي للدفعة الحالية: ${activePhotos.length} صور). DO NOT publish or create a listing yet unless details are complete — confirm receipt of ALL ${activePhotos.length} photos and ask Boss Amine warmly for the missing details/description/price!\n[Active staged photos (${activePhotos.length}): ${activePhotos.join(', ')}]`;
 
   return executeAdminTurn({
     profile,
@@ -722,6 +725,66 @@ async function consumeActivePhotoBucketsForChat(
     photoBatchBuckets.delete(key);
   }
 
+  // On serverless (Vercel), also wait for any in-flight distributed photo album uploads in Supabase
+  if (isServerlessWebhookRuntime()) {
+    try {
+      const admin = createAdminClient();
+      const scopePrefix = botKey === 'default' ? `${chatId}` : `${botKey}:${chatId}`;
+      const itemPrefix = `telegram_batch_item:${scopePrefix}:%`;
+      const waitStart = Date.now();
+
+      while (Date.now() - waitStart < 12000) {
+        const { data: pendingRows } = await admin
+          .from('site_settings')
+          .select('key, value')
+          .like('key', itemPrefix);
+
+        if (!pendingRows || pendingRows.length === 0) break;
+
+        const nowMs = Date.now();
+        const stillUploading = pendingRows.some((r) => {
+          const val = (r.value || {}) as { status?: string; createdAtMs?: number };
+          return val.status === 'uploading' && nowMs - Number(val.createdAtMs || 0) < 20000;
+        });
+
+        if (!stillUploading) {
+          const ready = pendingRows
+            .map((r) => ({
+              key: r.key,
+              val: (r.value || {}) as {
+                status?: string;
+                url?: string;
+                caption?: string;
+                messageId?: number;
+              }
+            }))
+            .filter((x) => x.val.status === 'ready' && x.val.url)
+            .sort((a, b) => Number(a.val.messageId || 0) - Number(b.val.messageId || 0));
+
+          if (ready.length > 0) {
+            const batchUrls = ready.map((x) => String(x.val.url));
+            const batchCaps = ready.map((x) => String(x.val.caption || '').trim()).filter(Boolean);
+            urls.push(...batchUrls);
+            captions.push(...batchCaps);
+            recordFreshUploadedPhotoBatch(chatId, batchUrls, {
+              botKey,
+              replaceStale: batchUrls.length >= 2
+            });
+            await Promise.all([
+              admin.from('site_settings').delete().in('key', ready.map((x) => x.key)),
+              flushTelegramSessionToDb(chatId, botKey)
+            ]);
+          }
+          break;
+        }
+
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
   return { captions, urls };
 }
 
@@ -740,7 +803,9 @@ async function executeAdminTurn(params: {
 
   return enqueueChatTurn(params.chatId, botKey, async () => {
     try {
-      const session = getTelegramSession(params.chatId, botKey);
+      const session = isServerlessWebhookRuntime()
+        ? await hydrateTelegramSessionFromDb(params.chatId, botKey)
+        : getTelegramSession(params.chatId, botKey);
       const userMsg: ModelMessage = { role: 'user', content: params.promptText };
       const nextMessages: ModelMessage[] = [...session.history, userMsg];
 
@@ -755,7 +820,7 @@ async function executeAdminTurn(params: {
       }
       if (session.uploadedPhotos.length > 0) {
         noteParts.push(
-          `Staged uploaded media URLs (${session.uploadedPhotos.length}) waiting for Boss Amine's description/caption before publishing: ${session.uploadedPhotos.join(', ')}`
+          `ACTIVE STAGED MEDIA (${session.uploadedPhotos.length} photos — when creating or updating a listing with these photos, attach ALL ${session.uploadedPhotos.length} URLs, NOT just one and NEVER pull older photos from history!): ${session.uploadedPhotos.join(', ')}`
         );
       }
       if (!isPublisherOnly && session.lastItem) {
@@ -820,6 +885,7 @@ async function executeAdminTurn(params: {
               locale: params.locale,
               actor,
               chatId: params.chatId,
+              stagedMediaUrls: session.uploadedPhotos,
               sessionNote: noteParts.join(' | ') || undefined
             }
           })) as unknown as AgentResultLike;
@@ -1069,6 +1135,7 @@ async function executeAdminTurn(params: {
         {
           history: [...nextMessages, assistantMsg],
           uploadedPhotos: updatedPhotos,
+          ...(updatedPhotos.length === 0 ? { latestPhotoBatch: [] } : {}),
           lastItem: updatedLastItem
         },
         botKey
@@ -1227,13 +1294,15 @@ async function flushPhotoBucket(bucketKey: string): Promise<void> {
 
   const botKey = bucket.profile.botKey || 'default';
   const captionText = bucket.captions.join('\n').trim();
-  const session = getTelegramSession(bucket.chatId, botKey);
-  const allPhotos = session.uploadedPhotos;
+  const allPhotos = recordFreshUploadedPhotoBatch(bucket.chatId, bucket.urls, {
+    botKey,
+    replaceStale: bucket.urls.length >= 2
+  });
   const locale = captionText ? detectLanguageFromText(captionText) : 'ar';
 
   const promptText = captionText
-    ? `${captionText}\n[Uploaded ${bucket.urls.length} photo(s) now; total staged photos (${allPhotos.length}): ${allPhotos.join(', ')}]`
-    : `تم إرسال ${bucket.urls.length} صور جديدة بدون وصف أو كابشن بعد (DO NOT publish or create a listing yet — confirm receipt and ask Boss Amine warmly for the description/caption and destination!).\n[Uploaded ${bucket.urls.length} photo(s) now; total staged photos (${allPhotos.length}): ${allPhotos.join(', ')}]`;
+    ? `${captionText}\n[Uploaded ${bucket.urls.length} photo(s) now; total active batch (${allPhotos.length}): ${allPhotos.join(', ')}]`
+    : `تم إرسال ${bucket.urls.length} صور جديدة (العدد الإجمالي: ${allPhotos.length}) بدون وصف أو تفاصيل بعد (DO NOT publish or create a listing yet — confirm receipt of ALL ${allPhotos.length} photos and ask Boss Amine warmly for the missing details!).\n[Active batch (${allPhotos.length}): ${allPhotos.join(', ')}]`;
 
   await executeAdminTurn({
     profile: bucket.profile,
@@ -1538,14 +1607,10 @@ export async function handleTelegramUpdate(
           [{ url: uploaded.url, kind: 'image', caption: message.caption?.trim() }],
           botKey
         );
-        const session = getTelegramSession(chatId, botKey);
-        saveTelegramSession(
-          chatId,
-          {
-            uploadedPhotos: [...session.uploadedPhotos, uploaded.url]
-          },
-          botKey
-        );
+        recordFreshUploadedPhotoBatch(chatId, [uploaded.url], {
+          botKey,
+          replaceStale: false
+        });
       } catch (photoErr) {
         console.error('[telegram] photo batch upload error:', safeErrorMessage(photoErr));
       } finally {
@@ -1572,6 +1637,10 @@ export async function handleTelegramUpdate(
     .map((part) => (part || '').trim())
     .filter(Boolean)
     .join('\n');
+  if (buffered.urls.length > 0) {
+    const batchLine = `[Newly uploaded photo batch (${buffered.urls.length} photos): ${buffered.urls.join(', ')}]`;
+    promptText = promptText ? `${promptText}\n${batchLine}` : batchLine;
+  }
 
   if (videoAttachment) {
     try {
@@ -1635,9 +1704,10 @@ export async function handleTelegramUpdate(
         [{ url: uploaded.url, kind: 'image', caption: promptText || undefined }],
         botKey
       );
-      const session = getTelegramSession(chatId, botKey);
-      const updated = [...session.uploadedPhotos, uploaded.url];
-      saveTelegramSession(chatId, { uploadedPhotos: updated }, botKey);
+      const updated = recordFreshUploadedPhotoBatch(chatId, [uploaded.url], {
+        botKey,
+        replaceStale: false
+      });
       promptText = promptText
         ? `${promptText}\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`
         : `تم إرفاق صورة جديدة بدون وصف أو كابشن بعد (DO NOT publish yet — ask Boss Amine for the description/caption!).\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`;

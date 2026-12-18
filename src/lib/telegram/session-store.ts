@@ -24,6 +24,8 @@ export interface TelegramChatSession {
   history: ModelMessage[];
   summary?: string;
   uploadedPhotos: string[];
+  latestPhotoBatch?: string[];
+  latestPhotoBatchAt?: string;
   voiceOnly: boolean;
   lastItem: FocusedListingSummary | null;
   updatedAt: string;
@@ -153,6 +155,8 @@ function loadFromDiskOnce(): void {
           history: Array.isArray(session.history) ? session.history.slice(-MAX_HISTORY) : [],
           summary: typeof session.summary === 'string' ? session.summary : '',
           uploadedPhotos: Array.isArray(session.uploadedPhotos) ? session.uploadedPhotos : [],
+          latestPhotoBatch: Array.isArray(session.latestPhotoBatch) ? session.latestPhotoBatch : [],
+          latestPhotoBatchAt: typeof session.latestPhotoBatchAt === 'string' ? session.latestPhotoBatchAt : undefined,
           voiceOnly: session.voiceOnly ?? true,
           lastItem: session.lastItem ?? null,
           updatedAt: session.updatedAt || new Date().toISOString()
@@ -188,6 +192,7 @@ export function getTelegramSession(chatId: number, botKey: string = 'default'): 
     history: [],
     summary: '',
     uploadedPhotos: [],
+    latestPhotoBatch: [],
     voiceOnly: true,
     lastItem: null,
     updatedAt: new Date().toISOString()
@@ -245,11 +250,49 @@ export function resetTelegramSession(chatId: number, botKey: string = 'default')
       history: [],
       summary: '',
       uploadedPhotos: [],
+      latestPhotoBatch: [],
+      latestPhotoBatchAt: undefined,
       lastItem: null,
       voiceOnly: current.voiceOnly
     },
     botKey
   );
+}
+
+/**
+ * Stores a newly arrived photo album/burst cleanly without accidentally prepending stale leftover photos
+ * from an unrelated older listing or > 15 minutes ago.
+ */
+export function recordFreshUploadedPhotoBatch(
+  chatId: number,
+  newUrls: string[],
+  options: { botKey?: string; replaceStale?: boolean } = {}
+): string[] {
+  const botKey = options.botKey || 'default';
+  const cleanNew = Array.from(new Set(newUrls.filter((u) => /^https?:\/\//i.test(u))));
+  if (cleanNew.length === 0) {
+    return getTelegramSession(chatId, botKey).uploadedPhotos;
+  }
+  const current = getTelegramSession(chatId, botKey);
+  const nowIso = new Date().toISOString();
+  const prevAtMs = current.latestPhotoBatchAt ? Date.parse(current.latestPhotoBatchAt) : 0;
+  const isStale = !prevAtMs || Date.now() - prevAtMs > 10 * 60 * 1000;
+  const shouldReplace = options.replaceStale ?? (cleanNew.length >= 2 || isStale);
+
+  const nextUploaded = shouldReplace
+    ? cleanNew
+    : Array.from(new Set([...current.uploadedPhotos, ...cleanNew]));
+
+  saveTelegramSession(
+    chatId,
+    {
+      uploadedPhotos: nextUploaded,
+      latestPhotoBatch: cleanNew,
+      latestPhotoBatchAt: nowIso
+    },
+    botKey
+  );
+  return nextUploaded;
 }
 
 export async function hydrateTelegramSessionFromDb(
@@ -277,6 +320,8 @@ export async function hydrateTelegramSessionFromDb(
           history: Array.isArray(s.history) ? s.history.slice(-MAX_HISTORY) : [],
           summary: typeof s.summary === 'string' ? s.summary : '',
           uploadedPhotos: Array.isArray(s.uploadedPhotos) ? s.uploadedPhotos : [],
+          latestPhotoBatch: Array.isArray(s.latestPhotoBatch) ? s.latestPhotoBatch : [],
+          latestPhotoBatchAt: typeof s.latestPhotoBatchAt === 'string' ? s.latestPhotoBatchAt : undefined,
           voiceOnly: s.voiceOnly ?? true,
           lastItem: s.lastItem ?? null,
           updatedAt: s.updatedAt || new Date().toISOString()

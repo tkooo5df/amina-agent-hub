@@ -59,6 +59,7 @@ const TERMINAL_ERROR_PATTERNS = [
 
 export function isTerminalBlockerMessage(msg: string, output?: Record<string, unknown>): boolean {
   if (output?.blockedByProjectSettings === true) return true;
+  if (output?.needsClarification === true) return true;
   if (output?.requiresLogin === true || output?.captchaDetected === true) return true;
   return TERMINAL_ERROR_PATTERNS.some((re) => re.test(msg));
 }
