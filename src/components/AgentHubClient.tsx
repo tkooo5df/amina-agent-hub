@@ -201,6 +201,8 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
 
   const [syncingHook, setSyncingHook] = useState(false);
   const [hookFeedback, setHookFeedback] = useState<string>('');
+  const [syncingGhHook, setSyncingGhHook] = useState(false);
+  const [ghHookFeedback, setGhHookFeedback] = useState<string>('');
 
   const [pubBotWs, setPubBotWs] = useState(initialData.publisherBot.config.defaultWorkspaceId);
   const [pubBotLabel, setPubBotLabel] = useState(initialData.publisherBot.config.workspaceLabel);
@@ -570,6 +572,30 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
       }
     } finally {
       setSyncingHook(false);
+    }
+  }
+
+  async function handleSyncGhexploreWebhook() {
+    setSyncingGhHook(true);
+    setGhHookFeedback('');
+    try {
+      const res = await fetch('/api/hub/ghexplore-bot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: data.ghexploreBot.workspaceId,
+          syncWebhook: true
+        })
+      });
+      const body = (await res.json()) as { ok?: boolean; webhookUrl?: string; error?: string };
+      if (body.ok && body.webhookUrl) {
+        setGhHookFeedback(body.webhookUrl);
+        await handleRefresh();
+      } else {
+        setGhHookFeedback(body.error || 'Sync failed');
+      }
+    } finally {
+      setSyncingGhHook(false);
     }
   }
 
@@ -1624,6 +1650,11 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                       chain: data.modelChains.stt.join(' -> ')
                     },
                     {
+                      name: `GHEXPLORE Bot (@${data.ghexploreBot.username || 'GHEXPLOREAGENT_BOT'}) — Site + Publisher`,
+                      role: `Bound exclusively to GHAEXPLORE tourism site (${data.ghexploreBot.websiteUrl}) & FBLIVE workspace ${data.ghexploreBot.workspaceLabel} (${data.ghexploreBot.workspaceId})`,
+                      chain: data.modelChains.llm.join(' -> ')
+                    },
+                    {
                       name: `Publisher-Only Bot (@${data.publisherBot.username || 'ABRIDEAGENT_BOT'})`,
                       role: `Exclusive Social Publisher & Facebook Groups agent (${data.publisherBot.config.workspaceLabel}) — zero tourism tools`,
                       chain: data.modelChains.llm.join(' -> ')
@@ -2262,6 +2293,70 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                   {hookFeedback && (
                     <span className="text-xs text-[var(--success)] font-mono truncate" dir="ltr">
                       {hookFeedback}
+                    </span>
+                  )}
+                </div>
+              </section>
+
+              {/* Dedicated GHEXPLORE Bot (@GHEXPLOREAGENT_BOT) */}
+              <section className="bg-[var(--canvas)] border border-[var(--line)] rounded-2xl p-6 shadow-[var(--sh-1)] space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Bot className="w-5 h-5 text-[var(--brand-teal)]" />
+                    <div>
+                      <h2 className="text-base font-semibold text-[var(--brand-navy)]">
+                        {t.ghexploreBotTitle}
+                      </h2>
+                      <p className="text-xs text-[var(--ink-2)] mt-0.5">{t.ghexploreBotSub}</p>
+                    </div>
+                  </div>
+                  <StatusPill
+                    ok={Boolean(data.ghexploreBot.webhookUrl)}
+                    warn={!data.ghexploreBot.webhookUrl}
+                    label={data.ghexploreBot.webhookUrl ? 'Connected' : t.offline}
+                  />
+                </div>
+
+                <div className="text-xs text-[var(--ink-2)] space-y-1 bg-[var(--canvas-2)] border border-[var(--line)] rounded-xl p-3" dir="ltr">
+                  <p className="font-semibold text-[var(--brand-navy)]">
+                    @{data.ghexploreBot.username || 'GHEXPLOREAGENT_BOT'} · Workspace: {data.ghexploreBot.workspaceLabel} ({data.ghexploreBot.workspaceId})
+                  </p>
+                  <p className="font-mono break-all">
+                    URL: {data.ghexploreBot.webhookUrl || 'Not bound yet'}
+                  </p>
+                  <p className="font-mono break-all">
+                    Tourism Site: {data.ghexploreBot.websiteUrl}
+                  </p>
+                  <p>
+                    Pending: {data.ghexploreBot.pendingUpdateCount} · Secret: {data.ghexploreBot.secretEnabled ? 'ON' : 'OFF'}
+                  </p>
+                </div>
+
+                <WorkspaceAccountsBox
+                  title={t.ghaexploreAccountsTitle}
+                  live={data.ghexploreBot.live}
+                  labels={{
+                    online: t.online,
+                    offline: t.offline,
+                    groupsCountLabel: t.groupsCountLabel,
+                    templatesCountLabel: t.templatesCountLabel,
+                    socialPlatformsLabel: t.socialPlatformsLabel
+                  }}
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={handleSyncGhexploreWebhook}
+                    disabled={syncingGhHook}
+                    className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[var(--brand-teal-strong)] text-white text-xs font-semibold hover:bg-[var(--brand-navy)] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${syncingGhHook ? 'animate-spin' : ''}`} />
+                    <span>{syncingGhHook ? t.syncing : t.syncGhexploreWebhookBtn}</span>
+                  </button>
+                  {ghHookFeedback && (
+                    <span className="text-xs text-[var(--success)] font-mono truncate" dir="ltr">
+                      {ghHookFeedback}
                     </span>
                   )}
                 </div>

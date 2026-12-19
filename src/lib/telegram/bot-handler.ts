@@ -3,6 +3,7 @@ import type { ModelMessage } from 'ai';
 import { ADMIN_VOICE_LLM_FALLBACKS, createAdminVoiceAgent } from '@/lib/ai/admin-voice';
 import { createContidigitalOnlyAgent } from '@/lib/ai/contidigital-agent';
 import { createPublisherOnlyAgent } from '@/lib/ai/publisher-agent';
+import { getResolvedGhexploreBotConfig } from '@/lib/telegram/ghexplore-config';
 import { isPublisherJobAcked, markPublisherJobAcked } from '@/lib/ai/publisher-client';
 import { redactSecrets, safeErrorMessage } from '@/lib/security/redact';
 import { runWithSelfHealingRecovery, type AgentResultLike } from '@/lib/ai/resilient-runner';
@@ -1923,23 +1924,29 @@ export async function handleProactivePublisherCallback(
 
   if (botKey === 'default' && !isContiWs) {
     // Isolate @digitmine_bot (default): never deliver GHAEXPLORE or Abride/FBLIVE publisher callbacks to it
+    const ghexCfg = isGhexploreWs ? await getResolvedGhexploreBotConfig().catch(() => null) : null;
     const fallbackToken = isGhexploreWs
-      ? getGhexploreTelegramBotToken() || undefined
+      ? getGhexploreTelegramBotToken() || ghexCfg?.botToken || undefined
       : getPublisherTelegramBotToken() || undefined;
     if (!fallbackToken) {
       return { ok: false, skipped: 'digitmine_isolated_to_contidigital' };
     }
   }
 
+  const ghexCfgForToken =
+    botKey === 'ghexplore' || isGhexploreWs
+      ? await getResolvedGhexploreBotConfig().catch(() => null)
+      : null;
+
   const token =
     botKey === 'abride_publisher'
       ? getPublisherTelegramBotToken() || undefined
       : botKey === 'ghexplore'
-        ? getGhexploreTelegramBotToken() || undefined
+        ? getGhexploreTelegramBotToken() || ghexCfgForToken?.botToken || undefined
         : isContiWs
           ? getTelegramBotToken() || undefined
           : isGhexploreWs
-            ? getGhexploreTelegramBotToken() || undefined
+            ? getGhexploreTelegramBotToken() || ghexCfgForToken?.botToken || undefined
             : getPublisherTelegramBotToken() || undefined;
   if (!token) {
     return { ok: false, skipped: 'bot_token_missing' };

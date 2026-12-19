@@ -20,6 +20,7 @@ import {
   getPublisherTelegramBotToken,
   getTelegramBotToken
 } from '@/lib/telegram/bot-handler';
+import { getResolvedGhexploreBotConfig } from '@/lib/telegram/ghexplore-config';
 import {
   getRecentUploadedMediaHistory,
   hydrateTelegramSessionFromDb
@@ -236,6 +237,7 @@ export async function getHubOverviewSnapshot() {
   const primaryChatId = Number(adminIds[0] || 0);
 
   const publisherBotConfig = await getStoredPublisherBotConfig();
+  const ghexploreBotConfig = await getResolvedGhexploreBotConfig();
   const abrideConn = toPublisherConnection(publisherBotConfig);
 
   const [
@@ -244,14 +246,17 @@ export async function getHubOverviewSnapshot() {
     elevenRes,
     webhookRes,
     publisherBotWebhookRes,
+    ghexploreBotWebhookRes,
     publisherConfig,
     publisherLive,
+    ghexploreLive,
     abrideLive,
     publisherWorkspacesRes,
     mainWorkspacesRes,
     cloudMediaRes,
     sessionHydrated,
     publisherBotSession,
+    ghexploreBotSession,
     memories,
     copilotSession
   ] = await Promise.all([
@@ -263,8 +268,14 @@ export async function getHubOverviewSnapshot() {
     getElevenLabsCredits(),
     getTelegramWebhookLiveInfo(),
     getTelegramWebhookLiveInfo(getPublisherTelegramBotToken()),
+    getTelegramWebhookLiveInfo(ghexploreBotConfig.botToken || null),
     getPublisherDisplayConfig(),
     getPublisherStatus().catch((e) => ({
+      ok: false as const,
+      status: 0,
+      error: e instanceof Error ? e.message : String(e)
+    })),
+    getPublisherStatus(ghexploreBotConfig.workspaceId).catch((e) => ({
       ok: false as const,
       status: 0,
       error: e instanceof Error ? e.message : String(e)
@@ -280,6 +291,9 @@ export async function getHubOverviewSnapshot() {
     primaryChatId ? hydrateTelegramSessionFromDb(primaryChatId) : Promise.resolve(null),
     primaryChatId
       ? hydrateTelegramSessionFromDb(primaryChatId, 'abride_publisher')
+      : Promise.resolve(null),
+    primaryChatId
+      ? hydrateTelegramSessionFromDb(primaryChatId, 'ghexplore')
       : Promise.resolve(null),
     hydrateMemoriesFromDb(),
     hydrateWebCopilotSession()
@@ -432,6 +446,14 @@ export async function getHubOverviewSnapshot() {
       workspaces: publisherWorkspacesRes.ok ? publisherWorkspacesRes.data.workspaces : [],
       stagedPhotosCount: publisherBotSession?.uploadedPhotos?.length || 0,
       live: formatPublisherLiveSummary(abrideLive, publisherBotConfig.defaultWorkspaceId)
+    },
+    ghexploreBot: {
+      ...ghexploreBotWebhookRes,
+      workspaceId: ghexploreBotConfig.workspaceId,
+      workspaceLabel: ghexploreBotConfig.workspaceLabel,
+      websiteUrl: tourismBaseUrl,
+      stagedPhotosCount: ghexploreBotSession?.uploadedPhotos?.length || 0,
+      live: formatPublisherLiveSummary(ghexploreLive, ghexploreBotConfig.workspaceId)
     },
     tourism: {
       siteUrl: tourismBaseUrl,
