@@ -15,8 +15,55 @@ const sampleSupplierData: ContidigitalSupplierSearchOutput = {
     aiverseHub: { balance: 42.5 },
     prodSeller: { balance: '18.75' },
     g2gConfigured: true,
-    g2gServicesCount: 14
+    g2gServicesCount: 14,
+    wallets: [
+      {
+        id: 'zoomstore255',
+        name: 'Zoomstore255',
+        botUsername: '@ZoomStoore255_bot',
+        botUrl: 'https://t.me/ZoomStoore255_bot',
+        kind: 'api',
+        ok: true,
+        balanceUsd: 2.0,
+        currency: 'USDT',
+      },
+      {
+        id: 'prodseller',
+        name: 'ProdSeller',
+        botUsername: '@ProdSellerBot',
+        botUrl: 'https://t.me/ProdSellerBot',
+        kind: 'api',
+        ok: true,
+        balanceUsd: 0.18,
+        currency: 'USD',
+      },
+    ],
   },
+  supplierDirectory: [
+    {
+      id: 'canboso_5',
+      name: 'Canboso (@yakult88_bot)',
+      botUsername: '@yakult88_bot',
+      botUrl: 'https://t.me/yakult88_bot',
+      kind: 'api',
+    },
+    {
+      id: 'ai_corn_bot',
+      name: 'AI Corn Bot',
+      botUsername: '@AI_corn_bot',
+      botUrl: 'https://t.me/AI_corn_bot',
+      kind: 'bot_only',
+      note: 'بوت تيليغرام بدون API',
+    },
+    {
+      id: 'samayraop',
+      name: 'Samayra Store',
+      botUsername: '@Samayraopbot',
+      botUrl: 'https://t.me/Samayraopbot',
+      kind: 'offline_api',
+      note: '404 offline',
+    },
+  ],
   localMatchingCount: 1,
   localOffers: [
     {
@@ -38,7 +85,10 @@ const sampleSupplierData: ContidigitalSupplierSearchOutput = {
   externalMatchingCount: 2,
   bestSupplierDeals: [
     {
-      supplier: 'AiverseHub',
+      supplierId: 'canboso_5',
+      supplier: 'Canboso (@yakult88_bot)',
+      supplierBot: '@yakult88_bot',
+      supplierBotUrl: 'https://t.me/yakult88_bot',
       externalId: 'AIV-900',
       name: 'Netflix 4K Private 30d <VIP>',
       costUsd: 2.1,
@@ -47,7 +97,10 @@ const sampleSupplierData: ContidigitalSupplierSearchOutput = {
       stock: 25
     },
     {
-      supplier: 'ProdSeller',
+      supplierId: 'prodseller',
+      supplier: 'ProdSeller (@ProdSellerBot)',
+      supplierBot: '@ProdSellerBot',
+      supplierBotUrl: 'https://t.me/ProdSellerBot',
       externalId: 'PS-442',
       name: 'Netflix UHD Shared',
       costUsd: 1.85,
@@ -58,7 +111,10 @@ const sampleSupplierData: ContidigitalSupplierSearchOutput = {
   ],
   externalOffers: [
     {
-      supplier: 'AiverseHub',
+      supplierId: 'canboso_5',
+      supplier: 'Canboso (@yakult88_bot)',
+      supplierBot: '@yakult88_bot',
+      supplierBotUrl: 'https://t.me/yakult88_bot',
       externalId: 'AIV-900',
       name: 'Netflix 4K Private 30d <VIP>',
       costUsd: 2.1,
@@ -67,7 +123,10 @@ const sampleSupplierData: ContidigitalSupplierSearchOutput = {
       stock: 25
     },
     {
-      supplier: 'ProdSeller',
+      supplierId: 'prodseller',
+      supplier: 'ProdSeller (@ProdSellerBot)',
+      supplierBot: '@ProdSellerBot',
+      supplierBotUrl: 'https://t.me/ProdSellerBot',
       externalId: 'PS-442',
       name: 'Netflix UHD Shared',
       costUsd: 1.85,
@@ -119,12 +178,12 @@ describe('contidigital Telegram structured cards & bot buttons', () => {
   });
 
   it('builds organized supplier HTML cards with inline buttons and zero asterisks across all tabs', () => {
-    for (const tab of ['best', 'local', 'all', 'bal'] as const) {
+    for (const tab of ['best', 'local', 'all', 'bal', 'bots'] as const) {
       const card = buildContidigitalSupplierCard(sampleSupplierData, tab);
       expect(card.text).not.toContain('*');
       expect(card.text).toContain('<b>');
       expect(card.text).toContain('245 دج / 1$');
-      expect(card.replyMarkup.inline_keyboard.length).toBeGreaterThanOrEqual(3);
+      expect(card.replyMarkup.inline_keyboard.length).toBeGreaterThanOrEqual(4);
 
       for (const row of card.replyMarkup.inline_keyboard) {
         for (const btn of row) {
@@ -141,12 +200,20 @@ describe('contidigital Telegram structured cards & bot buttons', () => {
     const bestCard = buildContidigitalSupplierCard(sampleSupplierData, 'best');
     expect(bestCard.text).toContain('Netflix 4K Private 30d &lt;VIP&gt;');
     expect(bestCard.text).toContain('<code>AIV-900</code>');
+    expect(bestCard.text).toContain('@yakult88_bot');
     expect(bestCard.text).toContain('$2.10');
+    const flatBestButtons = bestCard.replyMarkup.inline_keyboard.flat();
+    expect(flatBestButtons.some((b) => b.url === 'https://t.me/yakult88_bot')).toBe(true);
+    expect(flatBestButtons.some((b) => b.callback_data?.startsWith('cd_sup:bots:'))).toBe(true);
 
     const balCard = buildContidigitalSupplierCard(sampleSupplierData, 'bal');
-    expect(balCard.text).toContain('$42.50');
-    expect(balCard.text).toContain('$18.75');
-    expect(balCard.text).toContain('14 خدمة');
+    expect(balCard.text).toContain('@ZoomStoore255_bot');
+    expect(balCard.text).toContain('$2.00 USDT');
+    expect(balCard.text).toContain('$0.18 USD');
+
+    const botsCard = buildContidigitalSupplierCard(sampleSupplierData, 'bots');
+    expect(botsCard.text).toContain('@AI_corn_bot');
+    expect(botsCard.text).toContain('@Samayraopbot');
   });
 
   it('builds organized product inventory HTML cards with direct store/admin URL and callback buttons', () => {

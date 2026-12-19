@@ -495,9 +495,9 @@ export function createContidigitalToolSet(getCtx: () => ContidigitalToolContext)
 
     contiSearchAndCompareSuppliers: tool({
       description:
-        'Search ALL connected CONTIDIGITAL suppliers simultaneously (19 multisearch stores including Canboso 1..11, Prime Store, Zoomstore255, Jaha Digital, Shop Digital, TeleShopBot, FWF + direct AiverseHub & ProdSeller balances + G2G + local store offers & stock) to compare USD costs, DZD costs at live exchange rate, suggested selling prices, margins, and stock availability.',
+        'Search ALL connected CONTIDIGITAL suppliers & Telegram supplier bots simultaneously (Jaha @shopmarketall_bot, ProdSeller @ProdSellerBot, Canboso @yakult88_bot/@shop_cron191_en_bot/@mitashop98i_bot + stores 1..10, Zoomstore255 @ZoomStoore255_bot, TodGifts @Todgifts_bot, Tesla Tools @tesladigishop_bot, LaraStock @STOCK_lara_bot, HMK @HMKSTORE_BOT, AI Toolify @aitoolify_bot, R1X3ZYY @auto_gemini_links_bot, PrimeLabs @ShopeeLabs_bot, ShamekhStock @Shamekhstock_bot, Routeis cmpdr.dev, AiverseHub, ShopDigital, TeleShopBot, plus bot-only @AI_corn_bot, @MoraxStore_bot, @MaxOTTifyBot, @AS_STORE_9BOT, @Samayraopbot). Also returns all live wallet balances and each supplier Telegram @bot handle/URL.',
       inputSchema: z.object({
-        query: z.string().describe('Product keyword e.g. "Netflix", "ChatGPT", "Spotify", "Canva", "CapCut"')
+        query: z.string().describe('Product keyword e.g. "Netflix", "ChatGPT", "Gemini", OR supplier bot handle e.g. "@yakult88_bot", OR "" for full supplier bots & deals list')
       }),
       execute: async ({ query }) => searchContidigitalSuppliers(query)
     }),

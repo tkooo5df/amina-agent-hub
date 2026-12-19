@@ -1616,7 +1616,7 @@ export async function handleTelegramUpdate(
       };
 
       if (kind === 'cd_sup') {
-        const validTabs: SupplierCardTab[] = ['best', 'local', 'all', 'bal'];
+        const validTabs: SupplierCardTab[] = ['best', 'local', 'all', 'bal', 'bots'];
         const tab: SupplierCardTab = validTabs.includes(subMode as SupplierCardTab)
           ? (subMode as SupplierCardTab)
           : 'best';

@@ -1,6 +1,6 @@
 import { getContidigitalConfig } from '@/lib/contidigital/contidigital-client';
 
-export type SupplierCardTab = 'best' | 'local' | 'all' | 'bal';
+export type SupplierCardTab = 'best' | 'local' | 'all' | 'bal' | 'bots';
 export type ProductCardMode = 'all' | 'low';
 
 export interface SupplierLocalOffer {
@@ -20,13 +20,34 @@ export interface SupplierLocalOffer {
 }
 
 export interface SupplierExternalOffer {
+  supplierId?: string | null;
   supplier?: string;
+  supplierBot?: string | null;
+  supplierBotUrl?: string | null;
   externalId?: string;
   name?: string;
   costUsd?: number | null;
   liveCostDzd?: number;
   suggestedSellDzd?: number;
   stock?: number | string;
+}
+
+export interface SupplierDirectoryEntry {
+  id: string;
+  name: string;
+  botUsername: string | null;
+  botUrl: string | null;
+  kind: 'api' | 'bot_only' | 'offline_api';
+  docUrl?: string | null;
+  topUpBotUsername?: string | null;
+  note?: string | null;
+}
+
+export interface SupplierWalletBalance extends SupplierDirectoryEntry {
+  ok: boolean;
+  balanceUsd: number | null;
+  currency: string;
+  rawStatus?: string | null;
 }
 
 export interface ContidigitalSupplierSearchOutput {
@@ -39,7 +60,11 @@ export interface ContidigitalSupplierSearchOutput {
     prodSeller?: Record<string, unknown> | null;
     g2gConfigured?: boolean;
     g2gServicesCount?: number;
+    wallets?: SupplierWalletBalance[];
   };
+  supplierDirectoryCount?: number;
+  matchedBots?: SupplierDirectoryEntry[];
+  supplierDirectory?: SupplierDirectoryEntry[];
   localMatchingCount?: number;
   localOffers?: SupplierLocalOffer[];
   externalMatchingCount?: number;
@@ -254,14 +279,29 @@ export function buildContidigitalSupplierCard(
   const localOffers = Array.isArray(data.localOffers) ? data.localOffers : [];
   const bestDeals = Array.isArray(data.bestSupplierDeals) ? data.bestSupplierDeals : [];
   const externalOffers = Array.isArray(data.externalOffers) ? data.externalOffers : [];
+  const matchedBots = Array.isArray(data.matchedBots) ? data.matchedBots : [];
+  const directoryBots = Array.isArray(data.supplierDirectory) ? data.supplierDirectory : [];
+  const wallets = Array.isArray(data.balances?.wallets) ? data.balances.wallets : [];
   const localCount = Number(data.localMatchingCount ?? localOffers.length);
   const extCount = Number(data.externalMatchingCount ?? externalOffers.length);
 
+  const formatSupplierLine = (offer: SupplierExternalOffer) => {
+    const supplier = escapeTelegramCardHtml(offer.supplier || 'مورد');
+    const bot = offer.supplierBot ? escapeTelegramCardHtml(offer.supplierBot) : '';
+    const botHtml =
+      bot && offer.supplierBotUrl && /^https:\/\//i.test(offer.supplierBotUrl)
+        ? ` • 🤖 <a href="${escapeTelegramCardHtml(offer.supplierBotUrl)}">${bot}</a>`
+        : bot
+          ? ` • 🤖 <code>${bot}</code>`
+          : '';
+    return `${supplier}${botHtml}`;
+  };
+
   const headerLines = [
     '🏪 <b>مركز الموردين ومقارنة الأسعار — CONTIDIGITAL</b>',
-    query
+    query && query !== '(all)'
       ? `🔍 <b>كلمة البحث:</b> <code>${escapeTelegramCardHtml(query)}</code>`
-      : '🔍 <b>عرض عام لأفضل العروض</b>',
+      : '🔍 <b>عرض عام لأفضل العروض وبوتات الموردين</b>',
     `💱 <b>سعر الصرف:</b> <code>${rate > 0 ? `${Math.round(rate).toLocaleString('en-US')} دج / 1$` : 'غير محدد'}</code>  |  📦 المتجر: <code>${localCount}</code>  |  🌐 الموردين: <code>${extCount}</code>`,
   ];
 
@@ -269,19 +309,32 @@ export function buildContidigitalSupplierCard(
 
   if (tab === 'best') {
     const sourceDeals = bestDeals.length > 0 ? bestDeals : externalOffers.slice(0, 10);
-    if (sourceDeals.length === 0) {
+    if (sourceDeals.length === 0 && matchedBots.length > 0) {
+      itemBlocks = matchedBots.slice(0, 12).map((b) => {
+        const icon = b.kind === 'bot_only' ? '📩' : b.kind === 'offline_api' ? '⚠️' : '🤖';
+        const botLink =
+          b.botUsername && b.botUrl
+            ? `<a href="${escapeTelegramCardHtml(b.botUrl)}">${escapeTelegramCardHtml(b.botUsername)}</a>`
+            : b.botUsername
+              ? `<code>${escapeTelegramCardHtml(b.botUsername)}</code>`
+              : 'بدون معرف تيليغرام';
+        return [
+          `${icon} <b>${escapeTelegramCardHtml(b.name)}</b>`,
+          `   🔗 البوت: ${botLink}${b.note ? `\n   ℹ️ <i>${escapeTelegramCardHtml(b.note)}</i>` : ''}`,
+        ].join('\n');
+      });
+    } else if (sourceDeals.length === 0) {
       itemBlocks = [
-        '⚠️ <b>لا توجد نتائج مطابقة من الموردين الخارجيين حالياً.</b>\nجرّب تصفح <b>عروض المتجر</b> أو تغيير كلمة البحث.',
+        '⚠️ <b>لا توجد نتائج مطابقة من الموردين الخارجيين حالياً.</b>\nجرّب تبويب <b>🤖 بوتات الموردين</b> أو <b>📦 عروض المتجر</b>.',
       ];
     } else {
       itemBlocks = sourceDeals.slice(0, 10).map((deal, idx) => {
         const badge = resolveRankBadge(idx);
-        const supplier = escapeTelegramCardHtml(deal.supplier || 'مورد');
         const extId = escapeTelegramCardHtml(deal.externalId || '—');
         const name = escapeTelegramCardHtml(deal.name || 'عرض بدون اسم');
         return [
           `${badge} <b>${name}</b>`,
-          `   🏷️ المورد: <b>${supplier}</b>  •  ID: <code>${extId}</code>`,
+          `   🏷️ المورد: <b>${formatSupplierLine(deal)}</b>  •  ID: <code>${extId}</code>`,
           `   💵 التكلفة: <code>${formatUsd(deal.costUsd)}</code> (<code>${formatDzd(deal.liveCostDzd)}</code>)`,
           `   💰 بيع مقترح: <b>${formatDzd(deal.suggestedSellDzd)}</b>  •  📦 المخزون: <code>${formatStock(deal.stock)}</code>`,
         ].join('\n');
@@ -327,30 +380,79 @@ export function buildContidigitalSupplierCard(
       itemBlocks = ['🌐 <b>لا توجد عروض خارجية مطابقة حالياً.</b>'];
     } else {
       itemBlocks = externalOffers.slice(0, 14).map((offer, idx) => {
-        const supplier = escapeTelegramCardHtml(offer.supplier || 'مورد');
         const extId = escapeTelegramCardHtml(offer.externalId || '—');
         const name = escapeTelegramCardHtml(offer.name || 'عرض');
         return [
           `▫️ <b>#${idx + 1} ${name}</b>`,
-          `   🏷️ ${supplier} (<code>${extId}</code>)  •  💵 <code>${formatUsd(offer.costUsd)}</code> (<code>${formatDzd(offer.liveCostDzd)}</code>)  •  💰 مقترح: <b>${formatDzd(offer.suggestedSellDzd)}</b>  •  📦 <code>${formatStock(offer.stock)}</code>`,
+          `   🏷️ ${formatSupplierLine(offer)} (<code>${extId}</code>)  •  💵 <code>${formatUsd(offer.costUsd)}</code> (<code>${formatDzd(offer.liveCostDzd)}</code>)  •  💰 مقترح: <b>${formatDzd(offer.suggestedSellDzd)}</b>  •  📦 <code>${formatStock(offer.stock)}</code>`,
         ].join('\n');
       });
     }
+  } else if (tab === 'bots') {
+    const listToShow = directoryBots.length > 0 ? directoryBots : matchedBots;
+    if (listToShow.length === 0) {
+      itemBlocks = ['🤖 <b>لا توجد بوتات موردين مسجلة في الرد الحالي.</b>'];
+    } else {
+      const apiWithBot = listToShow.filter((b) => b.kind === 'api' && b.botUsername);
+      const botOnly = listToShow.filter((b) => b.kind === 'bot_only');
+      const offline = listToShow.filter((b) => b.kind === 'offline_api');
+
+      const formatBotRow = (b: SupplierDirectoryEntry) => {
+        const tag =
+          b.botUsername && b.botUrl
+            ? `<a href="${escapeTelegramCardHtml(b.botUrl)}">${escapeTelegramCardHtml(b.botUsername)}</a>`
+            : `<code>${escapeTelegramCardHtml(b.botUsername || b.id)}</code>`;
+        return `   ▫️ ${tag} — <b>${escapeTelegramCardHtml(b.name)}</b>`;
+      };
+
+      if (apiWithBot.length > 0) {
+        itemBlocks.push(`🟢 <b>بوتات الموردين بـ API مباشر (${apiWithBot.length}):</b>\n${apiWithBot.map(formatBotRow).join('\n')}`);
+      }
+      if (botOnly.length > 0) {
+        itemBlocks.push(`📩 <b>بوتات بدون API — شراء يدوي (${botOnly.length}):</b>\n${botOnly.map(formatBotRow).join('\n')}`);
+      }
+      if (offline.length > 0) {
+        itemBlocks.push(
+          `⚠️ <b>تحتاج رابط سيرفر محدث (${offline.length}):</b>\n${offline
+            .map((b) => `${formatBotRow(b)}${b.note ? ` <i>(${escapeTelegramCardHtml(b.note)})</i>` : ''}`)
+            .join('\n')}`,
+        );
+      }
+    }
   } else {
-    const aiverse = extractWalletBalance(data.balances?.aiverseHub);
-    const prodSeller = extractWalletBalance(data.balances?.prodSeller);
     const g2gText = data.balances?.g2gConfigured
       ? `✅ متصل (${Number(data.balances?.g2gServicesCount ?? 0)} خدمة)`
       : '⚪ غير مفعّل';
 
-    itemBlocks = [
-      [
-        '💰 <b>أرصدة محافظ الموردين وحالة الربط</b>',
-        `   🔹 <b>AiverseHub:</b> <code>${aiverse}</code>`,
-        `   🔹 <b>ProdSeller:</b> <code>${prodSeller}</code>`,
-        `   🔹 <b>G2G:</b> ${g2gText}`,
-      ].join('\n'),
-    ];
+    if (wallets.length > 0) {
+      const sorted = [...wallets].sort((a, b) => (b.balanceUsd ?? -1) - (a.balanceUsd ?? -1));
+      const lines = sorted.map((w) => {
+        const balStr =
+          w.ok && w.balanceUsd !== null
+            ? `$${w.balanceUsd.toFixed(2)} ${escapeTelegramCardHtml(w.currency || 'USD')}`
+            : w.ok
+              ? 'متصل'
+              : `⚠️ ${escapeTelegramCardHtml(w.rawStatus || 'تعذر الفحص')}`;
+        const badge = w.ok && (w.balanceUsd ?? 0) > 0 ? '💵' : w.ok ? '🔹' : '⚠️';
+        const label = w.botUsername
+          ? `${escapeTelegramCardHtml(w.name)} (${escapeTelegramCardHtml(w.botUsername)})`
+          : escapeTelegramCardHtml(w.name);
+        return `   ${badge} <b>${label}:</b> <code>${balStr}</code>`;
+      });
+      lines.push(`   🔹 <b>G2G:</b> ${g2gText}`);
+      itemBlocks = [`💰 <b>أرصدة محافظ الموردين الحية (${wallets.length})</b>\n${lines.join('\n')}`];
+    } else {
+      const aiverse = extractWalletBalance(data.balances?.aiverseHub);
+      const prodSeller = extractWalletBalance(data.balances?.prodSeller);
+      itemBlocks = [
+        [
+          '💰 <b>أرصدة محافظ الموردين وحالة الربط</b>',
+          `   🔹 <b>AiverseHub:</b> <code>${aiverse}</code>`,
+          `   🔹 <b>ProdSeller (@ProdSellerBot):</b> <code>${prodSeller}</code>`,
+          `   🔹 <b>G2G:</b> ${g2gText}`,
+        ].join('\n'),
+      ];
+    }
   }
 
   const tabTitles: Record<SupplierCardTab, string> = {
@@ -358,40 +460,75 @@ export function buildContidigitalSupplierCard(
     local: '📦 عروض المتجر',
     all: '📋 كل النتائج',
     bal: '💰 أرصدة الموردين',
+    bots: '🤖 بوتات الموردين',
   };
 
-  const footerLine = `<i>التبويب النشط: ${tabTitles[tab]} — استخدم أزرار البوت بالأسفل للتبديل أو التحديث.</i>`;
+  const footerLine = `<i>التبويب النشط: ${tabTitles[tab]} — اضغط الأزرار بالأسفل للتبديل أو فتح بوت المورد مباشرة.</i>`;
   const text = buildTruncatedSection(headerLines, itemBlocks, footerLine);
+
+  const botShortcutButtons: TelegramInlineButton[] = [];
+  const seenBotUrls = new Set<string>();
+  for (const deal of [...bestDeals, ...externalOffers]) {
+    if (
+      deal.supplierBot &&
+      deal.supplierBotUrl &&
+      /^https:\/\/t\.me\//i.test(deal.supplierBotUrl) &&
+      !seenBotUrls.has(deal.supplierBotUrl)
+    ) {
+      seenBotUrls.add(deal.supplierBotUrl);
+      botShortcutButtons.push({
+        text: `🤖 ${deal.supplierBot}`,
+        url: deal.supplierBotUrl,
+      });
+      if (botShortcutButtons.length >= 2) break;
+    }
+  }
+  if (botShortcutButtons.length === 0) {
+    for (const b of matchedBots) {
+      if (b.botUsername && b.botUrl && /^https:\/\/t\.me\//i.test(b.botUrl) && !seenBotUrls.has(b.botUrl)) {
+        seenBotUrls.add(b.botUrl);
+        botShortcutButtons.push({ text: `🤖 ${b.botUsername}`, url: b.botUrl });
+        if (botShortcutButtons.length >= 2) break;
+      }
+    }
+  }
+
+  const cleanQuery = query === '(all)' ? '' : query;
 
   const inline_keyboard: TelegramInlineButton[][] = [
     [
       {
         text: tab === 'best' ? '• 🏆 أفضل الموردين •' : '🏆 أفضل الموردين',
-        callback_data: encodeTelegramCallback('cd_sup:best:', query),
+        callback_data: encodeTelegramCallback('cd_sup:best:', cleanQuery),
       },
       {
-        text: tab === 'local' ? '• 📦 عروض المتجر •' : '📦 عروض المتجر',
-        callback_data: encodeTelegramCallback('cd_sup:local:', query),
+        text: tab === 'bots' ? '• 🤖 بوتات الموردين •' : '🤖 بوتات الموردين',
+        callback_data: encodeTelegramCallback('cd_sup:bots:', cleanQuery),
       },
     ],
     [
       {
+        text: tab === 'local' ? '• 📦 عروض المتجر •' : '📦 عروض المتجر',
+        callback_data: encodeTelegramCallback('cd_sup:local:', cleanQuery),
+      },
+      {
         text: tab === 'all' ? '• 📋 كل النتائج •' : '📋 كل النتائج',
-        callback_data: encodeTelegramCallback('cd_sup:all:', query),
+        callback_data: encodeTelegramCallback('cd_sup:all:', cleanQuery),
       },
       {
         text: tab === 'bal' ? '• 💰 الأرصدة •' : '💰 الأرصدة',
-        callback_data: encodeTelegramCallback('cd_sup:bal:', query),
+        callback_data: encodeTelegramCallback('cd_sup:bal:', cleanQuery),
       },
     ],
+    ...(botShortcutButtons.length > 0 ? [botShortcutButtons] : []),
     [
       {
         text: '🔄 تحديث مباشر',
-        callback_data: encodeTelegramCallback(`cd_sup:${tab}:`, query),
+        callback_data: encodeTelegramCallback(`cd_sup:${tab}:`, cleanQuery),
       },
       {
         text: '📦 منتجات المتجر',
-        callback_data: encodeTelegramCallback('cd_prod:all:', query),
+        callback_data: encodeTelegramCallback('cd_prod:all:', cleanQuery),
       },
     ],
     [
