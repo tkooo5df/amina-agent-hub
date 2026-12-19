@@ -191,12 +191,28 @@ Core personality, channel adaptation & memory rules:
 
 export { ADMIN_VOICE_LLM_FALLBACKS };
 
-export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?: string } = {}) {
+export function createAdminVoiceAgent(
+  config: {
+    defaultActor?: string;
+    modelId?: string;
+    botKey?: string;
+    defaultWorkspaceId?: string;
+    workspaceLabel?: string;
+    strictWorkspace?: boolean;
+  } = {}
+) {
   const google = createGoogleProvider();
   let currentActor = config.defaultActor || 'admin-copilot';
   let currentChatId: number | undefined;
   let currentLocale: 'ar' | 'fr' | 'en' = 'ar';
-  let preferredWorkspaceId = getPublisherDefaultWorkspaceId();
+  const activeBotKey = config.botKey?.trim() || 'default';
+  const strictWorkspace = Boolean(config.strictWorkspace);
+  const lockedWorkspaceId = strictWorkspace
+    ? config.defaultWorkspaceId?.trim() || 'ws_1795215650945_4666a1'
+    : undefined;
+  const excludeContidigital = strictWorkspace && activeBotKey === 'ghexplore';
+  let preferredWorkspaceId =
+    lockedWorkspaceId || config.defaultWorkspaceId?.trim() || getPublisherDefaultWorkspaceId();
   let activeStagedMedia: string[] = [];
   const modelId = config.modelId || ADMIN_VOICE_LLM_FALLBACKS[0];
 
@@ -825,6 +841,8 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       ...createMemoryAndKnowledgeTools(() => ({
         source: currentActor.startsWith('telegram') ? 'telegram' : 'web',
         defaultWorkspaceId: preferredWorkspaceId,
+        ...(lockedWorkspaceId ? { lockedWorkspaceId } : {}),
+        ...(excludeContidigital ? { excludeContidigital: true } : {}),
         chatId: currentChatId
       })),
 
@@ -833,12 +851,13 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       ...createSocialPageManagerToolSet(() => ({
         source: currentActor.startsWith('telegram') ? 'telegram' : 'web',
         defaultWorkspaceId: preferredWorkspaceId,
+        ...(lockedWorkspaceId ? { lockedWorkspaceId } : {}),
         cloudinaryFolder: 'amina-hub/page-manager-proofs'
       })),
 
       delegateToSocialPageManagerAgent: tool({
         description:
-          'Delegate social page management tasks across Facebook, Instagram, and TikTok (open platforms, check notifications & new posts, read & reply to ALL comments, draft/update Bio within platform limits, and give helpful suggestions) to the specialized Social Page Manager Agent (enabled for ALL projects).',
+          'Delegate social page management tasks across Facebook, Instagram, and TikTok (open platforms, check notifications & new posts, read & reply to ALL comments, draft/update Bio within platform limits, and give helpful suggestions) to the specialized Social Page Manager Agent.',
         inputSchema: z.object({
           task: z
             .string()
@@ -850,7 +869,23 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
             .describe('Target project ID or name (e.g. "abride", "default", "GHEXPLORE", "ECOMMERCE")')
         }),
         execute: async ({ task, workspaceId }) => {
-          const targetWs = workspaceId?.trim() || preferredWorkspaceId;
+          if (lockedWorkspaceId && workspaceId?.trim()) {
+            const cleanReq = workspaceId.trim().toLowerCase();
+            const allowed = new Set([
+              lockedWorkspaceId.toLowerCase(),
+              (config.workspaceLabel || 'GHEXPLORE').toLowerCase(),
+              'ghaexplore',
+              'ghexplore'
+            ]);
+            if (!allowed.has(cleanReq)) {
+              return {
+                ok: false,
+                workspaceId: lockedWorkspaceId,
+                error: `Project scope violation: locked exclusively to ${config.workspaceLabel || 'GHEXPLORE'} (${lockedWorkspaceId}).`
+              };
+            }
+          }
+          const targetWs = lockedWorkspaceId || workspaceId?.trim() || preferredWorkspaceId;
           if (workspaceId?.trim() && !(await isAgentEnabledForProject('social_page_manager', targetWs))) {
             return {
               ok: false,
@@ -911,21 +946,38 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       ...createSocialAnalyticsToolSet(() => ({
         source: currentActor.startsWith('telegram') ? 'telegram' : 'web',
         defaultWorkspaceId: preferredWorkspaceId,
+        ...(lockedWorkspaceId ? { lockedWorkspaceId } : {}),
         cloudinaryFolder: 'amina-hub/analytics-proofs'
       })),
 
       delegateToSocialAnalyticsAgent: tool({
         description:
-          'Delegate a social media analytics, page/account audit, live Instagram/Facebook/TikTok Insights dashboard inspection, or growth strategy task to the specialized Social Media Analytics Agent (enabled across ALL projects). Returns the structured report, extracted metrics, screenshots, and deliverables.',
+          'Delegate a social media analytics, page/account audit, live Instagram/Facebook/TikTok Insights dashboard inspection, or growth strategy task to the specialized Social Media Analytics Agent. Returns the structured report, extracted metrics, screenshots, and deliverables.',
         inputSchema: z.object({
           task: z.string().min(3).describe('Detailed analytics or growth strategy request from Boss Amine'),
           workspaceId: z
             .string()
             .optional()
-            .describe('Target project ID or name (e.g. "abride", "default", "GHEXPLORE", "ECOMMERCE"); omit to analyze all projects')
+            .describe('Target project ID or name (e.g. "abride", "default", "GHEXPLORE", "ECOMMERCE"); omit to analyze bound workspace')
         }),
         execute: async ({ task, workspaceId }) => {
-          const targetWs = workspaceId?.trim() || preferredWorkspaceId;
+          if (lockedWorkspaceId && workspaceId?.trim()) {
+            const cleanReq = workspaceId.trim().toLowerCase();
+            const allowed = new Set([
+              lockedWorkspaceId.toLowerCase(),
+              (config.workspaceLabel || 'GHEXPLORE').toLowerCase(),
+              'ghaexplore',
+              'ghexplore'
+            ]);
+            if (!allowed.has(cleanReq)) {
+              return {
+                ok: false,
+                workspaceId: lockedWorkspaceId,
+                error: `Project scope violation: locked exclusively to ${config.workspaceLabel || 'GHEXPLORE'} (${lockedWorkspaceId}).`
+              };
+            }
+          }
+          const targetWs = lockedWorkspaceId || workspaceId?.trim() || preferredWorkspaceId;
           if (workspaceId?.trim() && !(await isAgentEnabledForProject('social_analytics', targetWs))) {
             return {
               ok: false,
@@ -978,7 +1030,8 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
       }),
 
       ...createProjectKnowledgeTools(() => ({
-        defaultWorkspaceId: preferredWorkspaceId
+        defaultWorkspaceId: preferredWorkspaceId,
+        ...(lockedWorkspaceId ? { lockedWorkspaceId } : {})
       })),
 
       ...createPublisherToolSet(() => ({
@@ -987,18 +1040,28 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
           ? 'amina-hub/web'
           : 'ghaexplore/publisher-proofs',
         completionContext: currentChatId
-          ? { chatId: currentChatId, botKey: 'default', locale: currentLocale }
+          ? { chatId: currentChatId, botKey: activeBotKey, locale: currentLocale }
           : undefined,
-        resolveWorkspaceId: (requested) => requested?.trim() || preferredWorkspaceId,
+        resolveWorkspaceId: (requested) =>
+          lockedWorkspaceId || requested?.trim() || preferredWorkspaceId,
+        ...(lockedWorkspaceId
+          ? {
+              lockedWorkspaceId,
+              lockedWorkspaceLabel: config.workspaceLabel || 'GHEXPLORE',
+              allowedWorkspaceAliases: ['GHEXPLORE', 'GHAEXPLORE', 'ghexplore', 'ghaexplore', 'السياحة']
+            }
+          : {}),
         auditPrefix: 'publisher'
       })),
 
-      ...createContidigitalToolSet(() => ({
-        getStagedMedia: () => activeStagedMedia,
-        clearStagedMedia: () => {
-          activeStagedMedia = [];
-        }
-      })),
+      ...(excludeContidigital
+        ? {}
+        : createContidigitalToolSet(() => ({
+            getStagedMedia: () => activeStagedMedia,
+            clearStagedMedia: () => {
+              activeStagedMedia = [];
+            }
+          }))),
 
       showUsageDashboard: tool({
         description:
@@ -1029,17 +1092,23 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
         ? Array.from(new Set(options.stagedMediaUrls.map((u) => String(u).trim()).filter(Boolean)))
         : [];
       preferredWorkspaceId =
+        (strictWorkspace && config.defaultWorkspaceId?.trim()) ||
         options.defaultWorkspaceId?.trim() ||
+        config.defaultWorkspaceId?.trim() ||
         (await getResolvedPublisherDefaultWorkspaceId().catch(() =>
           getPublisherDefaultWorkspaceId()
         ));
 
       const [snapshot, contiSnapshot, knowledge, projectSkillsBlock] = await Promise.all([
         fetchTourismOperationalSnapshot(options.locale).catch(() => null),
-        fetchContidigitalOverview().catch(() => null),
+        excludeContidigital
+          ? Promise.resolve(null)
+          : fetchContidigitalOverview().catch(() => null),
         buildFullSystemKnowledgeContext({
           includeDeepFbliveStates: false,
-          primaryTelegramChatId: currentChatId
+          primaryTelegramChatId: currentChatId,
+          ...(lockedWorkspaceId ? { lockedWorkspaceId } : {}),
+          ...(excludeContidigital ? { excludeContidigital: true } : {})
         }).catch(() => null),
         buildProjectAndSkillsPromptSection({
           activeWorkspaceId: preferredWorkspaceId
@@ -1057,13 +1126,22 @@ export function createAdminVoiceAgent(config: { defaultActor?: string; modelId?:
         projectSkillsBlock && (!knowledge?.promptSummary || !knowledge.promptSummary.includes(projectSkillsBlock.slice(0, 60)))
           ? `\n\n${projectSkillsBlock}`
           : '';
-      const workspaceContext = `\n\nDefault Workspace (when workspaceId omitted): "${preferredWorkspaceId}". Multi-project access: UNRESTRICTED (all available FBLIVE projects accessible).`;
+      const workspaceContext = strictWorkspace
+        ? `\n\nDEDICATED BOT SCOPE (${config.workspaceLabel || 'GHEXPLORE'}): You are the dedicated Telegram bot for the ${config.workspaceLabel || 'GHEXPLORE'} project. Always operate on FBLIVE Publisher workspace "${preferredWorkspaceId}" (${config.workspaceLabel || 'GHEXPLORE'}) and the GHAEXPLORE website (https://ghaexplore.vercel.app). NEVER switch to or publish on another workspace (such as abride or ECOMMERCE).`
+        : `\n\nDefault Workspace (when workspaceId omitted): "${preferredWorkspaceId}". Multi-project access: UNRESTRICTED (all available FBLIVE projects accessible).`;
       const channelContext = `\nActive Channel Actor: "${currentActor}".`;
       const sessionContext = options.sessionNote ? `\n\nSession Context: ${options.sessionNote}` : '';
 
+      const baseInstructions = excludeContidigital
+        ? ADMIN_VOICE_INSTRUCTIONS.replace(
+            /\* ALL CONTIDIGITAL[\s\S]*?24\/7!\n\s*/g,
+            ''
+          )
+        : ADMIN_VOICE_INSTRUCTIONS;
+
       return {
         ...settings,
-        instructions: `${ADMIN_VOICE_INSTRUCTIONS}\n${RESILIENT_EXECUTION_PROTOCOL}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${channelContext}${workspaceContext}${snapshotContext}${contiContext}${knowledgeBlock}${extraSkillsBlock}${sessionContext}`
+        instructions: `${baseInstructions}\n${RESILIENT_EXECUTION_PROTOCOL}\n\nDetected user language/locale: "${options.locale}". Always match the user's actual spoken/written language naturally (smooth Algerian-inflected Arabic, French, or English).${channelContext}${workspaceContext}${snapshotContext}${contiContext}${knowledgeBlock}${extraSkillsBlock}${sessionContext}`
       };
     }
   });

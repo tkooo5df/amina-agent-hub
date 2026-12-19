@@ -250,7 +250,8 @@ export async function collectProjectSocialAnalytics(input: {
 }
 
 export async function getAllProjectsSocialAnalytics(
-  connection?: PublisherConnectionOverride
+  connection?: PublisherConnectionOverride,
+  lockedWorkspaceId?: string
 ): Promise<{
   ok: boolean;
   projectsCount: number;
@@ -267,7 +268,9 @@ export async function getAllProjectsSocialAnalytics(
     return { ok: false, projectsCount: 0, projects: [], error: wsRes.error };
   }
 
-  const list = wsRes.data.workspaces || [];
+  const locked = lockedWorkspaceId?.trim() || '';
+  const rawList = wsRes.data.workspaces || [];
+  const list = locked ? rawList.filter((w) => w.id === locked) : rawList;
   const skippedDisabledProjects: Array<{ workspaceId: string; name: string }> = [];
   const allowedList = [];
   for (const ws of list.slice(0, 12)) {
@@ -300,14 +303,40 @@ export function createSocialAnalyticsToolSet(
   getCtx: () => {
     source: 'web' | 'telegram';
     defaultWorkspaceId?: string;
+    lockedWorkspaceId?: string;
     connection?: PublisherConnectionOverride;
     cloudinaryFolder?: string;
   }
 ) {
+  function resolveAnalyticsWorkspace(
+    ctx: ReturnType<typeof getCtx>,
+    requested?: string
+  ): { ok: true; workspaceId: string } | { ok: false; error: string } {
+    const locked = ctx.lockedWorkspaceId?.trim() || '';
+    if (locked) {
+      const cleanReq = normalizeWorkspaceAlias(requested) || requested?.trim() || '';
+      if (
+        cleanReq &&
+        cleanReq.toLowerCase() !== locked.toLowerCase() &&
+        !['ghexplore', 'ghaexplore'].includes(cleanReq.toLowerCase())
+      ) {
+        return {
+          ok: false,
+          error: `Project scope violation: this bot is locked to workspace "${locked}".`
+        };
+      }
+      return { ok: true, workspaceId: locked };
+    }
+    return {
+      ok: true,
+      workspaceId: normalizeWorkspaceAlias(requested) || requested?.trim() || ctx.defaultWorkspaceId || 'default'
+    };
+  }
+
   return {
     getProjectSocialAnalytics: tool({
       description:
-        'Fetch full social media & Facebook groups analytics for ANY FBLIVE project (groups reach by category, publish success rate, TikTok/Instagram/Facebook history, Marketplace, comments, friends, and schedule queue). Optionally refreshes Facebook analytics first.',
+        'Fetch full social media & Facebook groups analytics for an FBLIVE project (groups reach by category, publish success rate, TikTok/Instagram/Facebook history, Marketplace, comments, friends, and schedule queue). Optionally refreshes Facebook analytics first.',
       inputSchema: z.object({
         workspaceId: z
           .string()
@@ -317,7 +346,9 @@ export function createSocialAnalyticsToolSet(
       }),
       execute: async ({ workspaceId, refreshFirst }) => {
         const ctx = getCtx();
-        const target = workspaceId?.trim() || ctx.defaultWorkspaceId || 'default';
+        const resolved = resolveAnalyticsWorkspace(ctx, workspaceId);
+        if (!resolved.ok) return resolved;
+        const target = resolved.workspaceId;
         if (!(await isAgentEnabledForProject('social_analytics', target))) {
           return {
             ok: false,
@@ -336,11 +367,11 @@ export function createSocialAnalyticsToolSet(
 
     getAllProjectsSocialAnalytics: tool({
       description:
-        'Compare and inspect social media analytics across ALL available FBLIVE projects (abride, GHEXPLORE, ECOMMERCE, etc.) in one call.',
+        'Compare and inspect social media analytics across available FBLIVE projects in one call.',
       inputSchema: z.object({}),
       execute: async () => {
         const ctx = getCtx();
-        return getAllProjectsSocialAnalytics(ctx.connection);
+        return getAllProjectsSocialAnalytics(ctx.connection, ctx.lockedWorkspaceId);
       }
     }),
 
@@ -362,7 +393,9 @@ export function createSocialAnalyticsToolSet(
       }),
       execute: async ({ platform, workspaceId, customUrl, newTab }) => {
         const ctx = getCtx();
-        const targetWs = normalizeWorkspaceAlias(workspaceId) || workspaceId?.trim() || ctx.defaultWorkspaceId || 'default';
+        const resolved = resolveAnalyticsWorkspace(ctx, workspaceId);
+        if (!resolved.ok) return { ...resolved, platform };
+        const targetWs = resolved.workspaceId;
         if (!(await isAgentEnabledForProject('social_analytics', targetWs))) {
           return {
             ok: false,
@@ -431,15 +464,17 @@ export function createSocialAnalyticsToolSet(
       }),
       execute: async ({ workspaceId, platform, title, summary, importance }) => {
         const ctx = getCtx();
+        const resolved = resolveAnalyticsWorkspace(ctx, workspaceId);
+        const targetWs = resolved.ok ? resolved.workspaceId : ctx.lockedWorkspaceId || workspaceId;
         const entry = await upsertMemory({
-          key: `analytics_${workspaceId.toLowerCase()}_${platform.toLowerCase()}_${title
+          key: `analytics_${targetWs.toLowerCase()}_${platform.toLowerCase()}_${title
             .toLowerCase()
             .replace(/\s+/g, '_')
             .slice(0, 32)}`,
           title: `[Analytics:${platform}] ${title}`,
           content: summary,
           category: 'strategy',
-          workspaceId,
+          workspaceId: targetWs,
           tags: ['analytics', platform.toLowerCase()],
           importance,
           source: ctx.source

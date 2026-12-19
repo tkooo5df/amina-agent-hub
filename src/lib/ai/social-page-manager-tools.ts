@@ -172,10 +172,40 @@ export function createSocialPageManagerToolSet(
   getCtx: () => {
     source: 'web' | 'telegram' | 'cron';
     defaultWorkspaceId?: string;
+    lockedWorkspaceId?: string;
     connection?: PublisherConnectionOverride;
     cloudinaryFolder?: string;
   }
 ) {
+  function resolveTargetWorkspace(
+    ctx: ReturnType<typeof getCtx>,
+    requested?: string
+  ): { ok: true; workspaceId: string } | { ok: false; error: string } {
+    const locked = ctx.lockedWorkspaceId?.trim() || '';
+    if (locked) {
+      const cleanReq = normalizeWorkspaceAlias(requested) || requested?.trim() || '';
+      if (
+        cleanReq &&
+        cleanReq.toLowerCase() !== locked.toLowerCase() &&
+        !['ghexplore', 'ghaexplore'].includes(cleanReq.toLowerCase())
+      ) {
+        return {
+          ok: false,
+          error: `Project scope violation: this bot is locked to workspace "${locked}".`
+        };
+      }
+      return { ok: true, workspaceId: locked };
+    }
+    return {
+      ok: true,
+      workspaceId:
+        normalizeWorkspaceAlias(requested) ||
+        requested?.trim() ||
+        ctx.defaultWorkspaceId ||
+        'default'
+    };
+  }
+
   return {
     openAllPlatformsForMonitoring: tool({
       description:
@@ -190,8 +220,10 @@ export function createSocialPageManagerToolSet(
       }),
       execute: async ({ workspaceId, platforms, mode }) => {
         const ctx = getCtx();
+        const resolved = resolveTargetWorkspace(ctx, workspaceId);
+        if (!resolved.ok) return resolved;
         return openPlatformSweepInBrowser({
-          workspaceId: workspaceId?.trim() || ctx.defaultWorkspaceId || 'default',
+          workspaceId: resolved.workspaceId,
           platforms,
           mode,
           cloudinaryFolder: ctx.cloudinaryFolder,
@@ -211,11 +243,9 @@ export function createSocialPageManagerToolSet(
       }),
       execute: async ({ platform, workspaceId, customUrl, newTab }) => {
         const ctx = getCtx();
-        const targetWs =
-          normalizeWorkspaceAlias(workspaceId) ||
-          workspaceId?.trim() ||
-          ctx.defaultWorkspaceId ||
-          'default';
+        const resolved = resolveTargetWorkspace(ctx, workspaceId);
+        if (!resolved.ok) return { ...resolved, platform };
+        const targetWs = resolved.workspaceId;
         if (!(await isAgentEnabledForProject('social_page_manager', targetWs))) {
           return {
             ok: false,
@@ -330,11 +360,9 @@ export function createSocialPageManagerToolSet(
         pressEnterToSubmit
       }) => {
         const ctx = getCtx();
-        const targetWs =
-          normalizeWorkspaceAlias(workspaceId) ||
-          workspaceId?.trim() ||
-          ctx.defaultWorkspaceId ||
-          'default';
+        const resolved = resolveTargetWorkspace(ctx, workspaceId);
+        if (!resolved.ok) return resolved;
+        const targetWs = resolved.workspaceId;
         if (!(await isAgentEnabledForProject('social_page_manager', targetWs))) {
           return {
             ok: false,
@@ -418,11 +446,9 @@ export function createSocialPageManagerToolSet(
         saveButtonElementIndex
       }) => {
         const ctx = getCtx();
-        const targetWs =
-          normalizeWorkspaceAlias(workspaceId) ||
-          workspaceId?.trim() ||
-          ctx.defaultWorkspaceId ||
-          'default';
+        const resolved = resolveTargetWorkspace(ctx, workspaceId);
+        if (!resolved.ok) return { ...resolved, platform };
+        const targetWs = resolved.workspaceId;
         if (!(await isAgentEnabledForProject('social_page_manager', targetWs))) {
           return {
             ok: false,
@@ -524,15 +550,17 @@ export function createSocialPageManagerToolSet(
       }),
       execute: async ({ workspaceId, title, content, category, importance }) => {
         const ctx = getCtx();
+        const resolved = resolveTargetWorkspace(ctx, workspaceId);
+        const targetWs = resolved.ok ? resolved.workspaceId : ctx.lockedWorkspaceId || workspaceId;
         const entry = await upsertMemory({
-          key: `pagemgr_${workspaceId.toLowerCase()}_${title
+          key: `pagemgr_${targetWs.toLowerCase()}_${title
             .toLowerCase()
             .replace(/\s+/g, '_')
             .slice(0, 32)}`,
           title: `[PageManager] ${title}`,
           content,
           category,
-          workspaceId,
+          workspaceId: targetWs,
           tags: ['page-manager', 'social'],
           importance,
           source: ctx.source === 'cron' ? 'web' : ctx.source

@@ -526,11 +526,14 @@ export async function buildFullSystemKnowledgeContext(options: {
   includeDeepFbliveStates?: boolean;
   connection?: PublisherConnectionOverride;
   primaryTelegramChatId?: number;
+  lockedWorkspaceId?: string;
+  excludeContidigital?: boolean;
 } = {}): Promise<
   FullSystemKnowledgeSnapshot & {
     deepStates?: Record<string, unknown>;
   }
 > {
+  const lockedWs = options.lockedWorkspaceId?.trim() || '';
   const [memories, workspacesRes, tourismOverview, contidigitalOverview, cloudMediaRes, webSession] = await Promise.all([
     hydrateMemoriesFromDb(),
     getPublisherWorkspaces(options.connection).catch((e) => ({
@@ -539,7 +542,9 @@ export async function buildFullSystemKnowledgeContext(options: {
       error: e instanceof Error ? e.message : String(e)
     })),
     fetchTourismHubOverview('ar').catch(() => ({ ok: false as const, error: 'Offline' })),
-    fetchContidigitalOverview().catch(() => ({ ok: false as const, error: 'Offline' })),
+    options.excludeContidigital
+      ? Promise.resolve({ ok: false as const, error: 'Excluded by bot scope' })
+      : fetchContidigitalOverview().catch(() => ({ ok: false as const, error: 'Offline' })),
     listRecentCloudinaryMedia('ghaexplore/telegram', 10).catch(() => ({
       ok: false,
       items: [] as Array<{ url: string; resourceType: 'image' | 'video'; createdAt: string; publicId: string }>
@@ -547,9 +552,12 @@ export async function buildFullSystemKnowledgeContext(options: {
     hydrateWebCopilotSession()
   ]);
 
-  const rawWorkspaces = workspacesRes.ok ? workspacesRes.data.workspaces || [] : [];
-  const activeWsId = workspacesRes.ok ? workspacesRes.data.activeWorkspaceId || 'default' : '';
-  await syncProjectProfilesWithWorkspaces(rawWorkspaces).catch(() => []);
+  const allRawWorkspaces = workspacesRes.ok ? workspacesRes.data.workspaces || [] : [];
+  const rawWorkspaces = lockedWs
+    ? allRawWorkspaces.filter((w) => w.id === lockedWs)
+    : allRawWorkspaces;
+  const activeWsId = lockedWs || (workspacesRes.ok ? workspacesRes.data.activeWorkspaceId || 'default' : '');
+  await syncProjectProfilesWithWorkspaces(allRawWorkspaces).catch(() => []);
   const projectAndSkillsSection = await buildProjectAndSkillsPromptSection({
     activeWorkspaceId: activeWsId
   }).catch(() => '');
@@ -688,13 +696,13 @@ export async function buildFullSystemKnowledgeContext(options: {
     : `CONTIDIGITAL Store: ${contidigitalOverview?.error || 'not configured or unreachable'}`;
 
   const promptParts = [
-    `=== ALL CONNECTED FBLIVE PROJECTS (${workspaceStatuses.length}) ===`,
+    `=== ${lockedWs ? 'BOUND FBLIVE PROJECT' : 'ALL CONNECTED FBLIVE PROJECTS'} (${workspaceStatuses.length}) ===`,
     wsLines.length > 0
       ? wsLines.join('\n')
       : `FBLIVE unreachable (${!workspacesRes.ok ? workspacesRes.error : 'no workspaces'})`,
     `\n=== PLATFORM & HUB TELEMETRY ===`,
     tourismLine,
-    contiLine,
+    ...(options.excludeContidigital ? [] : [contiLine]),
     `AI Usage Today: ${okCalls + rateLimitedCalls + errorCalls} calls (${okCalls} ok, ${rateLimitedCalls} 429, ${errorCalls} err), ${totalTokens} tokens`,
     recentMedia.length > 0
       ? `Recent Uploaded Media (${recentMedia.length}): ${recentMedia
@@ -755,6 +763,8 @@ export function createMemoryAndKnowledgeTools(
   getCtx: () => {
     source: 'web' | 'telegram';
     defaultWorkspaceId?: string;
+    lockedWorkspaceId?: string;
+    excludeContidigital?: boolean;
     connection?: PublisherConnectionOverride;
     chatId?: number;
   }
@@ -781,7 +791,7 @@ export function createMemoryAndKnowledgeTools(
           title,
           content,
           category,
-          workspaceId: workspaceId || ctx.defaultWorkspaceId,
+          workspaceId: ctx.lockedWorkspaceId || workspaceId || ctx.defaultWorkspaceId,
           tags,
           importance,
           source: ctx.source
@@ -802,7 +812,13 @@ export function createMemoryAndKnowledgeTools(
         limit: z.number().int().min(1).max(100).default(30)
       }),
       execute: async ({ query, category, workspaceId, limit }) => {
-        const items = await searchMemories({ query, category, workspaceId, limit });
+        const ctx = getCtx();
+        const items = await searchMemories({
+          query,
+          category,
+          workspaceId: ctx.lockedWorkspaceId || workspaceId,
+          limit
+        });
         return { ok: true, count: items.length, memories: items };
       }
     }),
@@ -819,19 +835,21 @@ export function createMemoryAndKnowledgeTools(
 
     getAllSystemData: tool({
       description:
-        'Get a COMPLETE live overview of EVERYTHING in one call: all available FBLIVE projects/workspaces (abride, GHEXPLORE, ECOMMERCE, etc.) with their live statuses, social accounts, groups & optional deep campaign/marketplace/whatsapp states, GHAEXPLORE tourism data, AI usage, recent media, and stored memories.',
+        'Get a COMPLETE live overview of the connected system(s): FBLIVE project/workspace status, social accounts, groups & optional deep campaign/marketplace/whatsapp state, GHAEXPLORE tourism data, AI usage, recent media, and stored memories.',
       inputSchema: z.object({
         includeDeepFbliveStates: z
           .boolean()
           .default(true)
-          .describe('Set true to fetch full state of all available FBLIVE projects (campaign, marketplace, social, schedule, flow, whatsapp)')
+          .describe('Set true to fetch full state of connected FBLIVE workspace(s) (campaign, marketplace, social, schedule, flow, whatsapp)')
       }),
       execute: async ({ includeDeepFbliveStates }) => {
         const ctx = getCtx();
         const data = await buildFullSystemKnowledgeContext({
           includeDeepFbliveStates,
           connection: ctx.connection,
-          primaryTelegramChatId: ctx.chatId
+          primaryTelegramChatId: ctx.chatId,
+          lockedWorkspaceId: ctx.lockedWorkspaceId,
+          excludeContidigital: ctx.excludeContidigital
         });
         const { promptSummary: _omit, ...structured } = data;
         void _omit;
