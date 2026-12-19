@@ -1,6 +1,7 @@
 import 'server-only';
 import type { ModelMessage } from 'ai';
 import { ADMIN_VOICE_LLM_FALLBACKS, createAdminVoiceAgent } from '@/lib/ai/admin-voice';
+import { createContidigitalOnlyAgent } from '@/lib/ai/contidigital-agent';
 import { createPublisherOnlyAgent } from '@/lib/ai/publisher-agent';
 import { isPublisherJobAcked, markPublisherJobAcked } from '@/lib/ai/publisher-client';
 import { redactSecrets, safeErrorMessage } from '@/lib/security/redact';
@@ -111,19 +112,25 @@ export interface TelegramUpdate {
 export interface TelegramBotProfile {
   botKey: string;
   botToken?: string;
-  agentMode: 'full' | 'publisher_only';
+  agentMode: 'full' | 'publisher_only' | 'contidigital_only';
   defaultWorkspaceId?: string;
   workspaceLabel?: string;
+  strictWorkspace?: boolean;
   cloudinaryFolder?: string;
   welcomeText?: string;
 }
 
-function getDefaultBotProfile(): TelegramBotProfile {
+export function getDefaultBotProfile(): TelegramBotProfile {
   return {
     botKey: 'default',
     botToken: getTelegramBotToken() || undefined,
-    agentMode: 'full',
-    cloudinaryFolder: 'ghaexplore/telegram'
+    agentMode: 'contidigital_only',
+    defaultWorkspaceId: 'contidigital',
+    workspaceLabel: 'CONTIDIGITAL',
+    strictWorkspace: true,
+    cloudinaryFolder: 'contidigital/telegram',
+    welcomeText:
+      'أهلاً البوس أمين، وش راك؟\nأنا أمينة — بوت DIGITMINE (@digitmine_bot) المخصص حصرياً لمتجر المنتجات الرقمية CONTIDIGITAL (https://www.contidigital.online) فقط، بدون أي ربط بأي مشروع آخر.\nتقدر تبعتلي لقطات العملاء، تطلب قراءة/رد المحادثات، مقارنة الموردين الـ19 والمخزون، المحاسبة والموظفين، الإعلانات، أو تعديل سعر الصرف بالصوت أو النص (/usage للاستهلاك، /voice للصوت، /reset لمحادثة جديدة).'
   };
 }
 
@@ -359,7 +366,9 @@ export async function handleDistributedServerlessPhotoBatch(params: {
   const locale = captionText ? detectLanguageFromText(captionText) : 'ar';
   const promptText = captionText
     ? `${captionText}\n[New photos uploaded (${urls.length}); active staged batch (${activePhotos.length}): ${activePhotos.join(', ')}]`
-    : `تم إرسال ${urls.length} صورة جديدة (العدد الإجمالي للدفعة الحالية: ${activePhotos.length} صور). DO NOT publish or create a listing yet unless details are complete — confirm receipt of ALL ${activePhotos.length} photos and ask Boss Amine warmly for the missing details/description/price!\n[Active staged photos (${activePhotos.length}): ${activePhotos.join(', ')}]`;
+    : profile.agentMode === 'contidigital_only'
+      ? `تم استلام ${urls.length} صورة جديدة لمتجر CONTIDIGITAL (العدد الإجمالي للدفعة: ${activePhotos.length} صور) بدون تفاصيل إضافية بعد — أكّد استلام جميع الصور واسأل البوس أمين ما إذا كان يريد تحليلها كإثباتات عملاء (مع اسم العميل والسعر والمنتج) أو ربطها بطلب.\n[Active staged photos (${activePhotos.length}): ${activePhotos.join(', ')}]`
+      : `تم إرسال ${urls.length} صورة جديدة (العدد الإجمالي للدفعة الحالية: ${activePhotos.length} صور). DO NOT publish or create a listing yet unless details are complete — confirm receipt of ALL ${activePhotos.length} photos and ask Boss Amine warmly for the missing details/description/price!\n[Active staged photos (${activePhotos.length}): ${activePhotos.join(', ')}]`;
 
   return executeAdminTurn({
     profile,
@@ -367,7 +376,8 @@ export async function handleDistributedServerlessPhotoBatch(params: {
     userId: params.userId,
     replyToMessageId: readyRows[0]?.messageId || params.messageId,
     promptText,
-    locale
+    locale,
+    imageUrls: activePhotos
   });
 }
 
@@ -377,6 +387,10 @@ export function getTelegramBotToken(): string | null {
 
 export function getPublisherTelegramBotToken(): string | null {
   return process.env.PUBLISHER_TELEGRAM_BOT_TOKEN?.trim() || null;
+}
+
+export function getGhexploreTelegramBotToken(): string | null {
+  return process.env.GHEXPLORE_TELEGRAM_BOT_TOKEN?.trim() || null;
 }
 
 export function getAllowedTelegramAdminIds(): Set<string> {
@@ -801,6 +815,7 @@ async function executeAdminTurn(params: {
   const botKey = profile.botKey || 'default';
   const token = profile.botToken || getTelegramBotToken() || undefined;
   const isPublisherOnly = profile.agentMode === 'publisher_only';
+  const isContidigitalOnly = profile.agentMode === 'contidigital_only';
 
   return enqueueChatTurn(params.chatId, botKey, async () => {
     try {
@@ -838,7 +853,7 @@ async function executeAdminTurn(params: {
           `ACTIVE STAGED MEDIA (${session.uploadedPhotos.length} photos — when creating or updating a listing with these photos, attach ALL ${session.uploadedPhotos.length} URLs, NOT just one and NEVER pull older photos from history!): ${session.uploadedPhotos.join(', ')}`
         );
       }
-      if (!isPublisherOnly && session.lastItem) {
+      if (!isPublisherOnly && !isContidigitalOnly && session.lastItem) {
         noteParts.push(
           `Last created/focused item in memory: ${session.lastItem.kind} "${session.lastItem.title}" (id: ${session.lastItem.id}, slug: ${session.lastItem.slug})`
         );
@@ -857,6 +872,7 @@ async function executeAdminTurn(params: {
 
       type TelegramAgentResult =
         | Awaited<ReturnType<ReturnType<typeof createAdminVoiceAgent>['generate']>>
+        | Awaited<ReturnType<ReturnType<typeof createContidigitalOnlyAgent>['generate']>>
         | Awaited<ReturnType<ReturnType<typeof createPublisherOnlyAgent>['generate']>>;
 
       const resilient = await runWithSelfHealingRecovery<AgentResultLike>({
@@ -866,6 +882,23 @@ async function executeAdminTurn(params: {
           const messagesForAttempt = recoveryInstruction
             ? [...liveNextMessages, { role: 'user' as const, content: recoveryInstruction }]
             : liveNextMessages;
+
+          if (isContidigitalOnly) {
+            const agent = createContidigitalOnlyAgent({
+              defaultActor: actor,
+              modelId
+            });
+            return (await agent.generate({
+              messages: messagesForAttempt,
+              options: {
+                locale: params.locale,
+                actor,
+                chatId: params.chatId,
+                stagedMediaUrls: session.uploadedPhotos,
+                sessionNote: noteParts.join(' | ') || undefined
+              }
+            })) as unknown as AgentResultLike;
+          }
 
           if (isPublisherOnly) {
             const agent = createPublisherOnlyAgent({
@@ -891,8 +924,21 @@ async function executeAdminTurn(params: {
 
           const agent =
             attempt === 1 && modelId === llmCandidates[0]
-              ? createAdminVoiceAgent({ defaultActor: actor })
-              : createAdminVoiceAgent({ defaultActor: actor, modelId });
+              ? createAdminVoiceAgent({
+                  defaultActor: actor,
+                  botKey,
+                  defaultWorkspaceId: profile.defaultWorkspaceId,
+                  workspaceLabel: profile.workspaceLabel,
+                  strictWorkspace: profile.strictWorkspace
+                })
+              : createAdminVoiceAgent({
+                  defaultActor: actor,
+                  modelId,
+                  botKey,
+                  defaultWorkspaceId: profile.defaultWorkspaceId,
+                  workspaceLabel: profile.workspaceLabel,
+                  strictWorkspace: profile.strictWorkspace
+                });
 
           return (await agent.generate({
             messages: messagesForAttempt,
@@ -900,6 +946,7 @@ async function executeAdminTurn(params: {
               locale: params.locale,
               actor,
               chatId: params.chatId,
+              defaultWorkspaceId: profile.defaultWorkspaceId,
               stagedMediaUrls: session.uploadedPhotos,
               sessionNote: noteParts.join(' | ') || undefined
             }
@@ -1329,7 +1376,9 @@ async function flushPhotoBucket(bucketKey: string): Promise<void> {
 
   const promptText = captionText
     ? `${captionText}\n[Uploaded ${bucket.urls.length} photo(s) now; total active batch (${allPhotos.length}): ${allPhotos.join(', ')}]`
-    : `تم إرسال ${bucket.urls.length} صور جديدة (العدد الإجمالي: ${allPhotos.length}) بدون وصف أو تفاصيل بعد (DO NOT publish or create a listing yet — confirm receipt of ALL ${allPhotos.length} photos and ask Boss Amine warmly for the missing details!).\n[Active batch (${allPhotos.length}): ${allPhotos.join(', ')}]`;
+    : bucket.profile.agentMode === 'contidigital_only'
+      ? `تم إرسال ${bucket.urls.length} صور جديدة لمتجر CONTIDIGITAL (العدد الإجمالي: ${allPhotos.length}) بدون تفاصيل بعد — أكّد الاستلام واسأل البوس أمين عن اسم المنتج والسعر لتسجيلها أو تحليلها كإثباتات عملاء.\n[Active batch (${allPhotos.length}): ${allPhotos.join(', ')}]`
+      : `تم إرسال ${bucket.urls.length} صور جديدة (العدد الإجمالي: ${allPhotos.length}) بدون وصف أو تفاصيل بعد (DO NOT publish or create a listing yet — confirm receipt of ALL ${allPhotos.length} photos and ask Boss Amine warmly for the missing details!).\n[Active batch (${allPhotos.length}): ${allPhotos.join(', ')}]`;
 
   await executeAdminTurn({
     profile: bucket.profile,
@@ -1681,7 +1730,14 @@ export async function handleTelegramUpdate(
       );
       const [uploaded, videoSummary] = await Promise.all([
         uploadMediaBufferToCloudinary(buffer, cloudinaryVideoFolder, 'video'),
-        describeVideoWithGemini({ videoBuffer: buffer, mimeType })
+        describeVideoWithGemini({
+          videoBuffer: buffer,
+          mimeType,
+          domainHint:
+            profile.agentMode === 'contidigital_only'
+              ? 'CONTIDIGITAL (digital subscriptions, AI tools, gaming accounts, receipts or proofs)'
+              : undefined
+        })
       ]);
       recordAiUsage({
         service: 'cloudinary',
@@ -1740,7 +1796,9 @@ export async function handleTelegramUpdate(
       turnImageUrls.push(uploaded.url);
       promptText = promptText
         ? `${promptText}\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`
-        : `تم إرفاق صورة جديدة بدون وصف أو كابشن بعد (DO NOT publish yet — ask Boss Amine for the description/caption!).\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`;
+        : profile.agentMode === 'contidigital_only'
+          ? `تم إرفاق صورة جديدة لمتجر CONTIDIGITAL بدون تفاصيل بعد — اسأل البوس أمين هل يريد تحليلها وإضافتها في إثباتات العملاء (مع السعر والمنتج) أم معاينة إيصال/رسالة عميل.\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`
+          : `تم إرفاق صورة جديدة بدون وصف أو كابشن بعد (DO NOT publish yet — ask Boss Amine for the description/caption!).\n[Uploaded photos ready (${updated.length}): ${updated.join(', ')}]`;
     } catch (photoErr) {
       console.error('[telegram] single photo upload error:', safeErrorMessage(photoErr));
       await sendTelegramText(
@@ -1856,10 +1914,33 @@ export async function handleProactivePublisherCallback(
   }
 
   const botKey = String(payload.botKey || 'default').trim() || 'default';
+  const wsId = String(payload.workspaceId || '').trim();
+  const isGhexploreWs =
+    botKey === 'ghexplore' ||
+    wsId === 'ws_1795215650945_4666a1' ||
+    wsId.toLowerCase() === 'ghexplore';
+  const isContiWs = wsId.toLowerCase() === 'contidigital';
+
+  if (botKey === 'default' && !isContiWs) {
+    // Isolate @digitmine_bot (default): never deliver GHAEXPLORE or Abride/FBLIVE publisher callbacks to it
+    const fallbackToken = isGhexploreWs
+      ? getGhexploreTelegramBotToken() || undefined
+      : getPublisherTelegramBotToken() || undefined;
+    if (!fallbackToken) {
+      return { ok: false, skipped: 'digitmine_isolated_to_contidigital' };
+    }
+  }
+
   const token =
     botKey === 'abride_publisher'
       ? getPublisherTelegramBotToken() || undefined
-      : getTelegramBotToken() || undefined;
+      : botKey === 'ghexplore'
+        ? getGhexploreTelegramBotToken() || undefined
+        : isContiWs
+          ? getTelegramBotToken() || undefined
+          : isGhexploreWs
+            ? getGhexploreTelegramBotToken() || undefined
+            : getPublisherTelegramBotToken() || undefined;
   if (!token) {
     return { ok: false, skipped: 'bot_token_missing' };
   }

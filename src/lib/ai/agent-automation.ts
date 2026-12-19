@@ -621,7 +621,17 @@ async function sendOwnerTelegramCronReport(input: {
   summary: string;
   screenshots: string[];
 }) {
-  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const ws = (input.task.workspaceId || '').trim().toLowerCase();
+  // Strictly isolate @digitmine_bot (TELEGRAM_BOT_TOKEN) to CONTIDIGITAL tasks only
+  const token =
+    ws === 'contidigital'
+      ? process.env.TELEGRAM_BOT_TOKEN?.trim()
+      : ws === 'ws_1795215650945_4666a1' || ws === 'ghexplore'
+        ? process.env.GHEXPLORE_TELEGRAM_BOT_TOKEN?.trim()
+        : ws === 'default' || ws === 'abride'
+          ? process.env.PUBLISHER_TELEGRAM_BOT_TOKEN?.trim()
+          : process.env.GHEXPLORE_TELEGRAM_BOT_TOKEN?.trim() ||
+            process.env.PUBLISHER_TELEGRAM_BOT_TOKEN?.trim();
   const adminIds = (process.env.TELEGRAM_ADMIN_CHAT_ID || '')
     .split(',')
     .map((s) => s.trim())

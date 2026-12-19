@@ -520,6 +520,7 @@ export async function synthesizeSpeechWithGemini(params: {
 export async function describeVideoWithGemini(params: {
   videoBuffer: Buffer;
   mimeType: string;
+  domainHint?: string;
 }): Promise<string> {
   const apiKey = getGeminiApiKey();
   if (!apiKey || params.videoBuffer.length === 0) return '';
@@ -528,6 +529,9 @@ export async function describeVideoWithGemini(params: {
 
   const base64Video = params.videoBuffer.toString('base64');
   const cleanMime = (params.mimeType || 'video/mp4').split(';')[0].trim().toLowerCase();
+  const domainDesc =
+    params.domainHint?.trim() ||
+    'GHAEXPLORE (Ghardaia tourism, traditional stays, desert tours, local dishes, or promotional reel)';
 
   const t0 = Date.now();
   try {
@@ -542,7 +546,7 @@ export async function describeVideoWithGemini(params: {
             {
               parts: [
                 {
-                  text: 'Watch and listen to this short video clip for GHAEXPLORE (Ghardaia tourism, traditional stays, desert tours, local dishes, or promotional reel). Summarize in 2 concise sentences (Arabic): 1) what visuals/places/food/stay appear, 2) any spoken voiceover or on-screen text/instruction.'
+                  text: `Watch and listen to this short video clip for ${domainDesc}. Summarize in 2 concise sentences (Arabic): 1) what visuals/items/products appear, 2) any spoken voiceover or on-screen text/instruction.`
                 },
                 {
                   inlineData: {

@@ -1,7 +1,11 @@
 import { after, NextResponse } from 'next/server';
 import { timingSafeEqualStr } from '@/lib/security/crypto';
 import { safeErrorMessage } from '@/lib/security/redact';
-import { handleTelegramUpdate, type TelegramUpdate } from '@/lib/telegram/bot-handler';
+import {
+  getDefaultBotProfile,
+  handleTelegramUpdate,
+  type TelegramUpdate
+} from '@/lib/telegram/bot-handler';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -10,7 +14,9 @@ export const maxDuration = 120;
 export async function GET() {
   return NextResponse.json({
     ok: true,
-    service: 'amina-agent-hub-telegram-webhook',
+    service: 'amina-agent-hub-contidigital-telegram-webhook',
+    scope: 'contidigital_only',
+    siteUrl: 'https://www.contidigital.online',
     configured: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
     secretEnabled: Boolean(process.env.TELEGRAM_WEBHOOK_SECRET?.trim())
   });
@@ -35,7 +41,7 @@ export async function POST(req: Request) {
 
   after(async () => {
     try {
-      await handleTelegramUpdate(update);
+      await handleTelegramUpdate(update, getDefaultBotProfile());
     } catch (err) {
       console.error('[agent-hub/telegram/webhook] background error:', safeErrorMessage(err));
     }

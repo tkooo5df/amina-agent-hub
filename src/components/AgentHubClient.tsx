@@ -1619,8 +1619,8 @@ export function AgentHubClient({ initialData }: { initialData: HubData }) {
                       chain: data.modelChains.llm.join(' -> ')
                     },
                     {
-                      name: `Telegram Webhook (@${data.telegram.username || 'digitmine_bot'})`,
-                      role: 'Distributed photo album/burst batcher, Darija STT, full-length TTS & live previews',
+                      name: `DIGITMINE Bot (@${data.telegram.username || 'digitmine_bot'}) — CONTIDIGITAL Only`,
+                      role: 'Strictly isolated to CONTIDIGITAL (contidigital.online): chats, AI proof screenshots, 19+ suppliers, stock, accounting, ads, employees & exchange rate (ZERO GHAEXPLORE/Abride access)',
                       chain: data.modelChains.stt.join(' -> ')
                     },
                     {
