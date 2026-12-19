@@ -70,9 +70,15 @@ export type PublisherSocialPlatform =
   | 'facebook'
   | 'both'
   | 'omni'
-  | 'insta_fb';
+  | 'insta_fb'
+  | 'linkedin';
 
-export type PublisherSocialDestination = 'tiktok' | 'instagram' | 'facebook' | 'insta_fb';
+export type PublisherSocialDestination =
+  | 'tiktok'
+  | 'instagram'
+  | 'facebook'
+  | 'insta_fb'
+  | 'linkedin';
 
 export interface PublisherWorkspaceInfo {
   id: string;
@@ -247,6 +253,8 @@ export interface PublisherSocialPublishInput {
   workspaceId?: string;
   platform?: PublisherSocialPlatform;
   destinations?: PublisherSocialDestination[];
+  instagramPostType?: 'reel' | 'post' | 'story';
+  instagramShareToFacebook?: boolean;
   caption?: string;
   title?: string;
   hashtags?: string;
@@ -263,7 +271,14 @@ export interface PublisherCommentsStartInput {
   workspaceId?: string;
   templates?: string[];
   targetUrls?: string[];
+  targetMode?: string;
   postLimit?: number;
+  scheduleMode?: 'once' | 'daily' | 'interval';
+  scheduleTime?: string;
+  scheduleIntervalHours?: number;
+  scheduleDurationDays?: number;
+  n8nEnabled?: boolean;
+  n8nNodes?: unknown[];
   connection?: PublisherConnectionOverride;
   completionContext?: PublisherCompletionContext;
 }
@@ -1257,6 +1272,10 @@ export async function publishToPublisherSocial(input: PublisherSocialPublishInpu
       ...(completionWebhook ? { completionWebhook } : {}),
       platform: input.platform || 'omni',
       ...(input.destinations?.length ? { destinations: input.destinations } : {}),
+      ...(input.instagramPostType ? { instagramPostType: input.instagramPostType } : {}),
+      ...(input.instagramShareToFacebook !== undefined
+        ? { instagramShareToFacebook: Boolean(input.instagramShareToFacebook) }
+        : {}),
       ...(input.caption ? { caption: input.caption } : {}),
       ...(input.title ? { title: input.title } : {}),
       ...(input.hashtags ? { hashtags: input.hashtags } : {}),
@@ -1328,7 +1347,14 @@ export async function startPublisherAutoComments(input: PublisherCommentsStartIn
       ...(completionWebhook ? { completionWebhook } : {}),
       ...(input.templates?.length ? { templates: input.templates } : {}),
       ...(input.targetUrls?.length ? { targetUrls: input.targetUrls } : {}),
-      ...(input.postLimit !== undefined ? { postLimit: input.postLimit } : {})
+      ...(input.targetMode ? { targetMode: input.targetMode } : {}),
+      ...(input.postLimit !== undefined ? { postLimit: input.postLimit } : {}),
+      ...(input.scheduleMode ? { scheduleMode: input.scheduleMode } : {}),
+      ...(input.scheduleTime ? { scheduleTime: input.scheduleTime } : {}),
+      ...(input.scheduleIntervalHours !== undefined ? { scheduleIntervalHours: input.scheduleIntervalHours } : {}),
+      ...(input.scheduleDurationDays !== undefined ? { scheduleDurationDays: input.scheduleDurationDays } : {}),
+      ...(input.n8nEnabled !== undefined ? { n8nEnabled: input.n8nEnabled } : {}),
+      ...(input.n8nNodes?.length ? { n8nNodes: input.n8nNodes } : {})
     },
     timeoutMs: 25000
   });
@@ -1345,6 +1371,272 @@ export async function stopPublisherAutomation(
     connection,
     body: { workspaceId: ws },
     timeoutMs: 15000
+  });
+}
+
+export async function startPublisherFacebookMessaging(input: {
+  workspaceId?: string;
+  templates?: string[];
+  manualUrls?: string[];
+  targetMode?: 'feed_posts' | 'post_url' | 'page_posts' | 'group_members' | 'reactors' | 'commenters';
+  actionMode?: 'add_and_message' | 'add_only' | 'message_only';
+  selectedGroupIds?: string[];
+  postLimit?: number;
+  delayMinSeconds?: number;
+  delayMaxSeconds?: number;
+  scheduleMode?: 'once' | 'daily' | 'interval';
+  scheduleTime?: string;
+  scheduleIntervalHours?: number;
+  scheduleDurationDays?: number;
+  connection?: PublisherConnectionOverride;
+  completionContext?: PublisherCompletionContext;
+}) {
+  const cfg = await getEffectivePublisherConfig(input.connection);
+  const workspaceId = (input.workspaceId || cfg.defaultWorkspaceId).trim();
+  const jobId = crypto.randomUUID();
+  const completionWebhook = buildCompletionWebhook(input.completionContext);
+  return publisherRequest<{
+    ok: boolean;
+    jobId?: string;
+    workspaceId: string;
+    actionMode: string;
+    targetMode: string;
+    targetsCount: number;
+  }>('/messaging/start', {
+    method: 'POST',
+    connection: input.connection,
+    body: {
+      workspaceId,
+      jobId,
+      ...(completionWebhook ? { completionWebhook } : {}),
+      ...(input.templates?.length ? { templates: input.templates } : {}),
+      ...(input.manualUrls?.length ? { manualUrls: input.manualUrls } : {}),
+      ...(input.targetMode ? { targetMode: input.targetMode } : {}),
+      ...(input.actionMode ? { actionMode: input.actionMode } : {}),
+      ...(input.selectedGroupIds?.length ? { selectedGroupIds: input.selectedGroupIds } : {}),
+      ...(input.postLimit !== undefined ? { postLimit: input.postLimit } : {}),
+      ...(input.delayMinSeconds !== undefined ? { delayMinSeconds: input.delayMinSeconds } : {}),
+      ...(input.delayMaxSeconds !== undefined ? { delayMaxSeconds: input.delayMaxSeconds } : {}),
+      ...(input.scheduleMode ? { scheduleMode: input.scheduleMode } : {}),
+      ...(input.scheduleTime ? { scheduleTime: input.scheduleTime } : {}),
+      ...(input.scheduleIntervalHours !== undefined ? { scheduleIntervalHours: input.scheduleIntervalHours } : {}),
+      ...(input.scheduleDurationDays !== undefined ? { scheduleDurationDays: input.scheduleDurationDays } : {})
+    },
+    timeoutMs: 25000
+  });
+}
+
+export async function publishInstagramStory(input: {
+  workspaceId?: string;
+  shareToFacebook?: boolean;
+  mediaUrls?: string[];
+  dryRun?: boolean;
+  connection?: PublisherConnectionOverride;
+  completionContext?: PublisherCompletionContext;
+}) {
+  const cfg = await getEffectivePublisherConfig(input.connection);
+  const workspaceId = (input.workspaceId || cfg.defaultWorkspaceId).trim();
+  const jobId = crypto.randomUUID();
+  const completionWebhook = buildCompletionWebhook(input.completionContext);
+  return publisherRequest<{
+    ok: boolean;
+    jobId?: string;
+    workspaceId: string;
+    instagramPostType: string;
+    instagramShareToFacebook: boolean;
+    attachedMedia: number;
+  }>('/instagram/story', {
+    method: 'POST',
+    connection: input.connection,
+    body: {
+      workspaceId,
+      jobId,
+      ...(completionWebhook ? { completionWebhook } : {}),
+      shareToFacebook: input.shareToFacebook ?? true,
+      ...(input.mediaUrls?.length ? { mediaUrls: input.mediaUrls } : {}),
+      dryRun: Boolean(input.dryRun)
+    },
+    timeoutMs: 35000
+  });
+}
+
+export async function startInstagramComments(input: {
+  workspaceId?: string;
+  templates?: string[];
+  manualUrls?: string[];
+  targetMode?: string;
+  postLimit?: number;
+  scheduleMode?: 'once' | 'daily' | 'interval';
+  scheduleTime?: string;
+  scheduleIntervalHours?: number;
+  scheduleDurationDays?: number;
+  n8nEnabled?: boolean;
+  n8nNodes?: unknown[];
+  connection?: PublisherConnectionOverride;
+  completionContext?: PublisherCompletionContext;
+}) {
+  const cfg = await getEffectivePublisherConfig(input.connection);
+  const workspaceId = (input.workspaceId || cfg.defaultWorkspaceId).trim();
+  const jobId = crypto.randomUUID();
+  const completionWebhook = buildCompletionWebhook(input.completionContext);
+  return publisherRequest<{ ok: boolean; jobId?: string; workspaceId: string }>('/instagram/comments/start', {
+    method: 'POST',
+    connection: input.connection,
+    body: {
+      workspaceId,
+      jobId,
+      ...(completionWebhook ? { completionWebhook } : {}),
+      ...(input.templates?.length ? { templates: input.templates } : {}),
+      ...(input.manualUrls?.length ? { manualUrls: input.manualUrls } : {}),
+      ...(input.targetMode ? { targetMode: input.targetMode } : {}),
+      ...(input.postLimit !== undefined ? { postLimit: input.postLimit } : {}),
+      ...(input.scheduleMode ? { scheduleMode: input.scheduleMode } : {}),
+      ...(input.scheduleTime ? { scheduleTime: input.scheduleTime } : {}),
+      ...(input.scheduleIntervalHours !== undefined ? { scheduleIntervalHours: input.scheduleIntervalHours } : {}),
+      ...(input.scheduleDurationDays !== undefined ? { scheduleDurationDays: input.scheduleDurationDays } : {}),
+      ...(input.n8nEnabled !== undefined ? { n8nEnabled: input.n8nEnabled } : {}),
+      ...(input.n8nNodes?.length ? { n8nNodes: input.n8nNodes } : {})
+    },
+    timeoutMs: 25000
+  });
+}
+
+export async function startInstagramOutreach(input: {
+  workspaceId?: string;
+  templates?: string[];
+  manualUrls?: string[];
+  targetMode?: string;
+  actionMode?: 'follow_and_dm' | 'follow_only' | 'dm_only';
+  postLimit?: number;
+  scheduleMode?: 'once' | 'daily' | 'interval';
+  scheduleTime?: string;
+  scheduleIntervalHours?: number;
+  scheduleDurationDays?: number;
+  connection?: PublisherConnectionOverride;
+  completionContext?: PublisherCompletionContext;
+}) {
+  const cfg = await getEffectivePublisherConfig(input.connection);
+  const workspaceId = (input.workspaceId || cfg.defaultWorkspaceId).trim();
+  const jobId = crypto.randomUUID();
+  const completionWebhook = buildCompletionWebhook(input.completionContext);
+  return publisherRequest<{
+    ok: boolean;
+    jobId?: string;
+    workspaceId: string;
+    actionMode: string;
+    targetMode: string;
+  }>('/instagram/outreach/start', {
+    method: 'POST',
+    connection: input.connection,
+    body: {
+      workspaceId,
+      jobId,
+      ...(completionWebhook ? { completionWebhook } : {}),
+      ...(input.templates?.length ? { templates: input.templates } : {}),
+      ...(input.manualUrls?.length ? { manualUrls: input.manualUrls } : {}),
+      ...(input.targetMode ? { targetMode: input.targetMode } : {}),
+      ...(input.actionMode ? { actionMode: input.actionMode } : {}),
+      ...(input.postLimit !== undefined ? { postLimit: input.postLimit } : {}),
+      ...(input.scheduleMode ? { scheduleMode: input.scheduleMode } : {}),
+      ...(input.scheduleTime ? { scheduleTime: input.scheduleTime } : {}),
+      ...(input.scheduleIntervalHours !== undefined ? { scheduleIntervalHours: input.scheduleIntervalHours } : {}),
+      ...(input.scheduleDurationDays !== undefined ? { scheduleDurationDays: input.scheduleDurationDays } : {})
+    },
+    timeoutMs: 25000
+  });
+}
+
+export async function startLinkedInOutreach(input: {
+  workspaceId?: string;
+  actionMode?: 'connect_only' | 'connect_with_note' | 'connect_and_message' | 'message_only';
+  targetMode?: 'mynetwork_grow' | 'feed_posts' | 'post_url' | 'profile_posts' | 'people_search';
+  manualUrls?: string[];
+  searchQuery?: string;
+  templates?: string[];
+  noteTemplates?: string[];
+  postLimit?: number;
+  delayMinSeconds?: number;
+  delayMaxSeconds?: number;
+  connection?: PublisherConnectionOverride;
+  completionContext?: PublisherCompletionContext;
+}) {
+  const cfg = await getEffectivePublisherConfig(input.connection);
+  const workspaceId = (input.workspaceId || cfg.defaultWorkspaceId).trim();
+  const jobId = crypto.randomUUID();
+  const completionWebhook = buildCompletionWebhook(input.completionContext);
+  return publisherRequest<{
+    ok: boolean;
+    jobId?: string;
+    workspaceId: string;
+    actionMode: string;
+    targetMode: string;
+  }>('/linkedin/outreach/start', {
+    method: 'POST',
+    connection: input.connection,
+    body: {
+      workspaceId,
+      jobId,
+      ...(completionWebhook ? { completionWebhook } : {}),
+      ...(input.actionMode ? { actionMode: input.actionMode } : {}),
+      ...(input.targetMode ? { targetMode: input.targetMode } : {}),
+      ...(input.manualUrls?.length ? { manualUrls: input.manualUrls } : {}),
+      ...(input.searchQuery ? { searchQuery: input.searchQuery } : {}),
+      ...(input.templates?.length ? { templates: input.templates } : {}),
+      ...(input.noteTemplates?.length ? { noteTemplates: input.noteTemplates } : {}),
+      ...(input.postLimit !== undefined ? { postLimit: input.postLimit } : {}),
+      ...(input.delayMinSeconds !== undefined ? { delayMinSeconds: input.delayMinSeconds } : {}),
+      ...(input.delayMaxSeconds !== undefined ? { delayMaxSeconds: input.delayMaxSeconds } : {})
+    },
+    timeoutMs: 25000
+  });
+}
+
+export async function publishToLinkedIn(input: {
+  workspaceId?: string;
+  caption?: string;
+  firstComment?: string;
+  mediaUrls?: string[];
+  dryRun?: boolean;
+  connection?: PublisherConnectionOverride;
+  completionContext?: PublisherCompletionContext;
+}) {
+  const cfg = await getEffectivePublisherConfig(input.connection);
+  const workspaceId = (input.workspaceId || cfg.defaultWorkspaceId).trim();
+  const jobId = crypto.randomUUID();
+  const completionWebhook = buildCompletionWebhook(input.completionContext);
+  return publisherRequest<{
+    ok: boolean;
+    jobId?: string;
+    workspaceId: string;
+    attachedMedia: number;
+  }>('/linkedin/publish', {
+    method: 'POST',
+    connection: input.connection,
+    body: {
+      workspaceId,
+      jobId,
+      ...(completionWebhook ? { completionWebhook } : {}),
+      ...(input.caption !== undefined ? { caption: input.caption } : {}),
+      ...(input.firstComment !== undefined ? { firstComment: input.firstComment } : {}),
+      ...(input.mediaUrls?.length ? { mediaUrls: input.mediaUrls } : {}),
+      dryRun: Boolean(input.dryRun)
+    },
+    timeoutMs: 35000
+  });
+}
+
+export async function importLinkedInCookies(input: {
+  workspaceId?: string;
+  cookies: unknown[];
+  connection?: PublisherConnectionOverride;
+}) {
+  const cfg = await getEffectivePublisherConfig(input.connection);
+  const workspaceId = (input.workspaceId || cfg.defaultWorkspaceId).trim();
+  return publisherRequest<{ ok: boolean; workspaceId: string }>('/linkedin/cookies', {
+    method: 'POST',
+    connection: input.connection,
+    body: { workspaceId, cookies: input.cookies },
+    timeoutMs: 25000
   });
 }
 

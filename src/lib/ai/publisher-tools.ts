@@ -15,6 +15,7 @@ import {
   getPublisherBrowserTabs,
   getPublisherStatus,
   getPublisherWorkspaces,
+  importLinkedInCookies,
   importPublisherGroups,
   inspectPublisherBrowser,
   listPublisherGroups,
@@ -22,9 +23,15 @@ import {
   markPublisherJobAcked,
   navigatePublisherBrowser,
   postToPublisherGroups,
+  publishInstagramStory,
+  publishToLinkedIn,
   publishToPublisherSocial,
   selectPublisherGroups,
+  startInstagramComments,
+  startInstagramOutreach,
+  startLinkedInOutreach,
   startPublisherAutoComments,
+  startPublisherFacebookMessaging,
   stopPublisherAutomation,
   unlockPublisherBrowser,
   waitForPublisherJobWithProof,
@@ -419,7 +426,7 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
 
     browserTabsAndNavigate: tool({
       description:
-        'Full control of tabs and navigation inside the target project Chrome browser: launch browser, launch native Google Chrome, unlock stuck Chrome profile lock, read console/network diagnostics, list tabs, manage tabs (new/select/close/reload/back/forward/duplicate/close_others, by index or matchUrl/matchTitle), OR navigate to any http(s) URL.',
+        'Ad-hoc Chrome tab & navigation control inside the target project browser. IMPORTANT: NEVER use this to manually perform tasks that already have a programmed engine tool (Facebook Groups, Social Publish, Comments, FB Messaging, Instagram Story/Comments/Outreach, LinkedIn Connect/Publish, Marketplace, WhatsApp, Flow, Android/iOS). Use this ONLY for ad-hoc UI tasks or login checks not covered by an engine tool.',
       inputSchema: z.object({
         mode: z
           .enum([
@@ -527,7 +534,7 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
 
     browserInspectAndAct: tool({
       description:
-        'Full autonomous Chrome control + LIVE VISION on the bound project browser ONLY: inspect visible DOM, Shadow DOM, all iframes, console/network diagnostics & interactive element indices ("inspect"), OR execute clicks, scroll_to, find_elements, typing, keyboard shortcuts, checkboxes, file uploads (upload_file with mediaUrls), drag_and_drop, history navigation, waits, text/cookie extraction, and JS eval ("act"). Returns BOTH live page screenshot vision so you see every button on screen AND Cloudinary screenshotUrl proof.',
+        'Ad-hoc autonomous Chrome inspection + action on the bound project browser ONLY. IMPORTANT: NEVER use this to manually click through Facebook, Instagram, TikTok, or LinkedIn when a programmed engine tool exists (`publishToFacebookGroups`, `publishToSocialMedia`, `startPublisherAutoComments`, `fbliveFacebookMessagingControl`, `fbliveInstagramControl`, `fbliveLinkedInControl`, `fbliveMarketplaceControl`, `fbliveWhatsAppControl`, `fbliveMobileDeviceControl`). Use this ONLY for ad-hoc UI actions without an engine tool (e.g. deleting a specific WhatsApp message or checking a login screen).',
       inputSchema: z.object({
         mode: z.enum(['inspect', 'act']).default('inspect'),
         actions: z.array(browserActionStepSchema).optional(),
@@ -672,18 +679,31 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
 
     publishToSocialMedia: tool({
       description:
-        'Publish a video, reel, or photo post to TikTok, Instagram, Facebook, or omni on the target workspace, and AUTOMATICALLY wait up to 50s to verify completion and capture proof URLs + live browser screenshot. NEVER call before Boss Amine provides/approves the caption, and NEVER claim done unless verifiedSuccess is true!',
+        'Publish a video, reel, story, or photo post to TikTok, Instagram, Facebook, LinkedIn, or omni on the target workspace, and AUTOMATICALLY wait up to 50s to verify completion and capture proof URLs + live browser screenshot. NEVER call before Boss Amine provides/approves the caption, and NEVER claim done unless verifiedSuccess is true!',
       inputSchema: z.object({
         caption: z.string().min(3),
         title: z.string().optional(),
         hashtags: z.string().optional(),
-        platform: z.enum(['tiktok', 'instagram', 'facebook', 'both', 'omni', 'insta_fb']).default('omni'),
-        destinations: z.array(z.enum(['tiktok', 'instagram', 'facebook', 'insta_fb'])).optional(),
+        platform: z.enum(['tiktok', 'instagram', 'facebook', 'both', 'omni', 'insta_fb', 'linkedin']).default('omni'),
+        destinations: z.array(z.enum(['tiktok', 'instagram', 'facebook', 'insta_fb', 'linkedin'])).optional(),
+        instagramPostType: z.enum(['reel', 'post', 'story']).optional(),
+        instagramShareToFacebook: z.boolean().optional(),
         mediaUrls: z.array(z.string().url()).optional(),
         workspaceId: z.string().optional(),
         dryRun: z.boolean().default(false)
       }),
-      execute: async ({ caption, title, hashtags, platform, destinations, mediaUrls, workspaceId, dryRun }) => {
+      execute: async ({
+        caption,
+        title,
+        hashtags,
+        platform,
+        destinations,
+        instagramPostType,
+        instagramShareToFacebook,
+        mediaUrls,
+        workspaceId,
+        dryRun
+      }) => {
         const ctx = getCtx();
         const scope = resolveScopedWorkspace(ctx, workspaceId);
         if (!scope.ok) return { ok: false, error: scope.error };
@@ -691,6 +711,8 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
           workspaceId: scope.workspaceId,
           platform,
           destinations,
+          instagramPostType,
+          instagramShareToFacebook,
           caption,
           title,
           hashtags,
@@ -745,14 +767,33 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
 
     startPublisherAutoComments: tool({
       description:
-        'Start automated Facebook comment replies on posts for the target workspace.',
+        'Start automated Facebook comment replies on posts (supports manual URLs, feed/page/groups, daily/interval scheduling, and n8n workflow nodes) for the target workspace.',
       inputSchema: z.object({
         templates: z.array(z.string().min(2)).optional(),
         targetUrls: z.array(z.string()).optional(),
+        targetMode: z.string().optional(),
         postLimit: z.number().int().min(1).max(100).default(10),
+        scheduleMode: z.enum(['once', 'daily', 'interval']).optional(),
+        scheduleTime: z.string().optional(),
+        scheduleIntervalHours: z.number().optional(),
+        scheduleDurationDays: z.number().optional(),
+        n8nEnabled: z.boolean().optional(),
+        n8nNodes: z.array(z.record(z.string(), z.unknown())).optional(),
         workspaceId: z.string().optional()
       }),
-      execute: async ({ templates, targetUrls, postLimit, workspaceId }) => {
+      execute: async ({
+        templates,
+        targetUrls,
+        targetMode,
+        postLimit,
+        scheduleMode,
+        scheduleTime,
+        scheduleIntervalHours,
+        scheduleDurationDays,
+        n8nEnabled,
+        n8nNodes,
+        workspaceId
+      }) => {
         const ctx = getCtx();
         const scope = resolveScopedWorkspace(ctx, workspaceId);
         if (!scope.ok) return { ok: false, error: scope.error };
@@ -762,7 +803,14 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
           workspaceId: targetWs,
           templates,
           targetUrls,
+          targetMode,
           postLimit,
+          scheduleMode,
+          scheduleTime,
+          scheduleIntervalHours,
+          scheduleDurationDays,
+          n8nEnabled,
+          n8nNodes,
           connection: scope.connection,
           completionContext: ctx.completionContext
         });
@@ -1486,6 +1534,261 @@ export function createPublisherToolSet(getCtx: () => PublisherToolsRuntimeContex
           body: payload,
           waitForCompletion: Boolean(spec.wait),
           cloudinaryFolder: ctx.cloudinaryFolder,
+          connection: scope.connection,
+          completionContext: ctx.completionContext
+        });
+        return res.ok ? res.data : { ok: false, status: res.status, error: res.error };
+      }
+    }),
+
+    fbliveFacebookMessagingControl: tool({
+      description:
+        'Control Facebook Add Friend + Direct Messaging outreach (from feed_posts, post_url, page_posts, group_members, reactors, commenters; supports add_and_message, add_only, or message_only, plus scheduling) on the target workspace.',
+      inputSchema: z.object({
+        action: z.enum(['start', 'stop', 'status']).default('start'),
+        actionMode: z.enum(['add_and_message', 'add_only', 'message_only']).optional(),
+        targetMode: z.enum(['feed_posts', 'post_url', 'page_posts', 'group_members', 'reactors', 'commenters']).optional(),
+        templates: z.array(z.string().min(1)).optional(),
+        manualUrls: z.array(z.string()).optional(),
+        selectedGroupIds: z.array(z.string()).optional(),
+        postLimit: z.number().int().min(1).max(200).default(10),
+        delayMinSeconds: z.number().optional(),
+        delayMaxSeconds: z.number().optional(),
+        scheduleMode: z.enum(['once', 'daily', 'interval']).optional(),
+        scheduleTime: z.string().optional(),
+        scheduleIntervalHours: z.number().optional(),
+        scheduleDurationDays: z.number().optional(),
+        workspaceId: z.string().optional()
+      }),
+      execute: async ({
+        action,
+        actionMode,
+        targetMode,
+        templates,
+        manualUrls,
+        selectedGroupIds,
+        postLimit,
+        delayMinSeconds,
+        delayMaxSeconds,
+        scheduleMode,
+        scheduleTime,
+        scheduleIntervalHours,
+        scheduleDurationDays,
+        workspaceId
+      }) => {
+        const ctx = getCtx();
+        const scope = resolveScopedWorkspace(ctx, workspaceId);
+        if (!scope.ok) return { ok: false, error: scope.error };
+        const targetWs = scope.workspaceId;
+        if (action === 'stop') {
+          const r = await callFbliveApi({
+            workspaceId: targetWs,
+            method: 'POST',
+            endpoint: '/api/messaging/stop',
+            connection: scope.connection
+          });
+          return r.ok ? r.data : { ok: false, status: r.status, error: r.error };
+        }
+        if (action === 'status') {
+          const st = await getFullFbliveState({ workspaceId: targetWs, connection: scope.connection });
+          return st.ok ? { ok: true, workspaceId: targetWs, messaging: (st.data as Record<string, unknown>)?.messaging } : st;
+        }
+        const res = await startPublisherFacebookMessaging({
+          workspaceId: targetWs,
+          actionMode,
+          targetMode,
+          templates,
+          manualUrls,
+          selectedGroupIds,
+          postLimit,
+          delayMinSeconds,
+          delayMaxSeconds,
+          scheduleMode,
+          scheduleTime,
+          scheduleIntervalHours,
+          scheduleDurationDays,
+          connection: scope.connection,
+          completionContext: ctx.completionContext
+        });
+        if (!res.ok) return { ok: false, status: res.status, error: res.error };
+        await writeAuditLog({
+          actor: ctx.actor,
+          action: `${ctx.auditPrefix}_fb_messaging`,
+          entity: 'external_publisher',
+          entityId: targetWs,
+          diff: { actionMode: res.data.actionMode, targetMode: res.data.targetMode, targetsCount: res.data.targetsCount }
+        });
+        return res.data;
+      }
+    }),
+
+    fbliveInstagramControl: tool({
+      description:
+        'Control Instagram automation on the target workspace: publish Story (with optional Instagram + Facebook cross-post), start/stop Instagram Auto Comments (with n8n/schedule), or start/stop Instagram Follow/DM Outreach.',
+      inputSchema: z.object({
+        action: z.enum([
+          'publish_story',
+          'comments_start',
+          'comments_stop',
+          'outreach_start',
+          'outreach_stop'
+        ]),
+        shareToFacebook: z.boolean().default(true),
+        mediaUrls: z.array(z.string().url()).optional(),
+        dryRun: z.boolean().default(false),
+        templates: z.array(z.string().min(1)).optional(),
+        manualUrls: z.array(z.string()).optional(),
+        targetMode: z.string().optional(),
+        actionMode: z.enum(['follow_and_dm', 'follow_only', 'dm_only']).optional(),
+        postLimit: z.number().int().min(1).max(200).optional(),
+        scheduleMode: z.enum(['once', 'daily', 'interval']).optional(),
+        scheduleTime: z.string().optional(),
+        scheduleIntervalHours: z.number().optional(),
+        scheduleDurationDays: z.number().optional(),
+        n8nEnabled: z.boolean().optional(),
+        n8nNodes: z.array(z.record(z.string(), z.unknown())).optional(),
+        workspaceId: z.string().optional()
+      }),
+      execute: async (params) => {
+        const ctx = getCtx();
+        const scope = resolveScopedWorkspace(ctx, params.workspaceId);
+        if (!scope.ok) return { ok: false, error: scope.error };
+        const targetWs = scope.workspaceId;
+        if (params.action === 'publish_story') {
+          const res = await publishInstagramStory({
+            workspaceId: targetWs,
+            shareToFacebook: params.shareToFacebook,
+            mediaUrls: params.mediaUrls,
+            dryRun: params.dryRun,
+            connection: scope.connection,
+            completionContext: ctx.completionContext
+          });
+          return res.ok ? res.data : { ok: false, status: res.status, error: res.error };
+        }
+        if (params.action === 'comments_stop') {
+          const r = await callFbliveApi({
+            workspaceId: targetWs,
+            method: 'POST',
+            endpoint: '/api/instagram/comments/stop',
+            connection: scope.connection
+          });
+          return r.ok ? r.data : { ok: false, status: r.status, error: r.error };
+        }
+        if (params.action === 'outreach_stop') {
+          const r = await callFbliveApi({
+            workspaceId: targetWs,
+            method: 'POST',
+            endpoint: '/api/instagram/outreach/stop',
+            connection: scope.connection
+          });
+          return r.ok ? r.data : { ok: false, status: r.status, error: r.error };
+        }
+        if (params.action === 'comments_start') {
+          const res = await startInstagramComments({
+            workspaceId: targetWs,
+            templates: params.templates,
+            manualUrls: params.manualUrls,
+            targetMode: params.targetMode,
+            postLimit: params.postLimit,
+            scheduleMode: params.scheduleMode,
+            scheduleTime: params.scheduleTime,
+            scheduleIntervalHours: params.scheduleIntervalHours,
+            scheduleDurationDays: params.scheduleDurationDays,
+            n8nEnabled: params.n8nEnabled,
+            n8nNodes: params.n8nNodes,
+            connection: scope.connection,
+            completionContext: ctx.completionContext
+          });
+          return res.ok ? res.data : { ok: false, status: res.status, error: res.error };
+        }
+        const res = await startInstagramOutreach({
+          workspaceId: targetWs,
+          templates: params.templates,
+          manualUrls: params.manualUrls,
+          targetMode: params.targetMode,
+          actionMode: params.actionMode,
+          postLimit: params.postLimit,
+          scheduleMode: params.scheduleMode,
+          scheduleTime: params.scheduleTime,
+          scheduleIntervalHours: params.scheduleIntervalHours,
+          scheduleDurationDays: params.scheduleDurationDays,
+          connection: scope.connection,
+          completionContext: ctx.completionContext
+        });
+        return res.ok ? res.data : { ok: false, status: res.status, error: res.error };
+      }
+    }),
+
+    fbliveLinkedInControl: tool({
+      description:
+        'Control LinkedIn automation on the target workspace: Connect / Connect+Note / Connect+Message / DM (from mynetwork_grow, feed_posts, post_url, profile_posts, people_search), publish a LinkedIn post (photo/video + caption + first comment), import LinkedIn cookies, or stop.',
+      inputSchema: z.object({
+        action: z.enum(['outreach_start', 'publish', 'stop', 'import_cookies', 'status']),
+        actionMode: z.enum(['connect_only', 'connect_with_note', 'connect_and_message', 'message_only']).optional(),
+        targetMode: z.enum(['mynetwork_grow', 'feed_posts', 'post_url', 'profile_posts', 'people_search']).optional(),
+        manualUrls: z.array(z.string()).optional(),
+        searchQuery: z.string().optional(),
+        templates: z.array(z.string()).optional(),
+        noteTemplates: z.array(z.string()).optional(),
+        postLimit: z.number().int().min(1).max(200).optional(),
+        delayMinSeconds: z.number().optional(),
+        delayMaxSeconds: z.number().optional(),
+        caption: z.string().optional(),
+        firstComment: z.string().optional(),
+        mediaUrls: z.array(z.string().url()).optional(),
+        dryRun: z.boolean().default(false),
+        cookies: z.array(z.record(z.string(), z.unknown())).optional(),
+        workspaceId: z.string().optional()
+      }),
+      execute: async (params) => {
+        const ctx = getCtx();
+        const scope = resolveScopedWorkspace(ctx, params.workspaceId);
+        if (!scope.ok) return { ok: false, error: scope.error };
+        const targetWs = scope.workspaceId;
+        if (params.action === 'stop') {
+          const r = await callFbliveApi({
+            workspaceId: targetWs,
+            method: 'POST',
+            endpoint: '/api/linkedin/stop',
+            connection: scope.connection
+          });
+          return r.ok ? r.data : { ok: false, status: r.status, error: r.error };
+        }
+        if (params.action === 'status') {
+          const st = await getFullFbliveState({ workspaceId: targetWs, connection: scope.connection });
+          return st.ok ? { ok: true, workspaceId: targetWs, linkedin: (st.data as Record<string, unknown>)?.linkedin } : st;
+        }
+        if (params.action === 'import_cookies') {
+          const res = await importLinkedInCookies({
+            workspaceId: targetWs,
+            cookies: params.cookies || [],
+            connection: scope.connection
+          });
+          return res.ok ? res.data : { ok: false, status: res.status, error: res.error };
+        }
+        if (params.action === 'publish') {
+          const res = await publishToLinkedIn({
+            workspaceId: targetWs,
+            caption: params.caption,
+            firstComment: params.firstComment,
+            mediaUrls: params.mediaUrls,
+            dryRun: params.dryRun,
+            connection: scope.connection,
+            completionContext: ctx.completionContext
+          });
+          return res.ok ? res.data : { ok: false, status: res.status, error: res.error };
+        }
+        const res = await startLinkedInOutreach({
+          workspaceId: targetWs,
+          actionMode: params.actionMode,
+          targetMode: params.targetMode,
+          manualUrls: params.manualUrls,
+          searchQuery: params.searchQuery,
+          templates: params.templates,
+          noteTemplates: params.noteTemplates,
+          postLimit: params.postLimit,
+          delayMinSeconds: params.delayMinSeconds,
+          delayMaxSeconds: params.delayMaxSeconds,
           connection: scope.connection,
           completionContext: ctx.completionContext
         });
