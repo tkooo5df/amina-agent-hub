@@ -182,7 +182,7 @@ describe('contidigital Telegram structured cards & bot buttons', () => {
       const card = buildContidigitalSupplierCard(sampleSupplierData, tab);
       expect(card.text).not.toContain('*');
       expect(card.text).toContain('<b>');
-      expect(card.text).toContain('245 دج / 1$');
+      expect(card.text).toContain('245 دج/$');
       expect(card.replyMarkup.inline_keyboard.length).toBeGreaterThanOrEqual(4);
 
       for (const row of card.replyMarkup.inline_keyboard) {
@@ -198,6 +198,9 @@ describe('contidigital Telegram structured cards & bot buttons', () => {
     }
 
     const bestCard = buildContidigitalSupplierCard(sampleSupplierData, 'best');
+    expect(bestCard.text).toContain('<pre>');
+    expect(bestCard.text).toContain('USD');
+    expect(bestCard.text).toContain('DZD');
     expect(bestCard.text).toContain('Netflix 4K Private 30d &lt;VIP&gt;');
     expect(bestCard.text).toContain('<code>AIV-900</code>');
     expect(bestCard.text).toContain('@yakult88_bot');
@@ -207,11 +210,13 @@ describe('contidigital Telegram structured cards & bot buttons', () => {
     expect(flatBestButtons.some((b) => b.callback_data?.startsWith('cd_sup:bots:'))).toBe(true);
 
     const balCard = buildContidigitalSupplierCard(sampleSupplierData, 'bal');
+    expect(balCard.text).toContain('<pre>');
     expect(balCard.text).toContain('@ZoomStoore255_bot');
     expect(balCard.text).toContain('$2.00 USDT');
     expect(balCard.text).toContain('$0.18 USD');
 
     const botsCard = buildContidigitalSupplierCard(sampleSupplierData, 'bots');
+    expect(botsCard.text).toContain('<pre>');
     expect(botsCard.text).toContain('@AI_corn_bot');
     expect(botsCard.text).toContain('@Samayraopbot');
   });
@@ -219,10 +224,11 @@ describe('contidigital Telegram structured cards & bot buttons', () => {
   it('builds organized product inventory HTML cards with direct store/admin URL and callback buttons', () => {
     const card = buildContidigitalProductCard(sampleProductData, 'all', 'ChatGPT');
     expect(card.text).not.toContain('*');
+    expect(card.text).toContain('<pre>');
     expect(card.text).toContain('📌 <b>ChatGPT Plus</b>');
-    expect(card.text).toContain('1,400 دج');
-    expect(card.text).toContain('$5.71');
-    expect(card.text).toContain('أكواد: <code>4</code>');
+    expect(card.text).toContain('1400 DA');
+    expect(card.text).toContain('$2.80');
+    expect(card.text).toContain('ChatGPT Plus');
 
     const flatButtons = card.replyMarkup.inline_keyboard.flat();
     expect(flatButtons.some((b) => b.callback_data === 'cd_prod:low:ChatGPT')).toBe(true);

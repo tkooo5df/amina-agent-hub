@@ -40,6 +40,11 @@ export function formatTelegramHtml(rawText: string): string {
     hold(`<pre>${escapeHtmlBasic(code.trimEnd())}</pre>`)
   );
 
+  // 1b. Protect explicit <pre>...</pre> blocks (e.g. aligned monospace tables)
+  text = text.replace(/<pre>([\s\S]*?)<\/pre>/gi, (_m, inner: string) =>
+    hold(`<pre>${inner}</pre>`)
+  );
+
   // 2. Protect inline `code`
   text = text.replace(/`([^`\n]+)`/g, (_m, code: string) =>
     hold(`<code>${escapeHtmlBasic(code)}</code>`)

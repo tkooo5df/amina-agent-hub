@@ -45,6 +45,12 @@ describe('formatTelegramHtml', () => {
     expect(out).toContain('▫️ ChatGPT Plus — 1500 DA — 8');
   });
 
+  it('preserves explicit <pre> aligned monospace tables intact', () => {
+    const table = '<pre>#  | USD   | Bot\n---+-------+--------\n1  | $0.30 | @test_bot</pre>';
+    const out = formatTelegramHtml(table);
+    expect(out).toBe(table);
+  });
+
   it('preserves valid Telegram HTML tags and strips cleanly for plain fallback', () => {
     const input = '<b>ملخص</b> <code>DM-100</code> <blockquote>ملاحظة مهمة</blockquote>';
     const out = formatTelegramHtml(input);
