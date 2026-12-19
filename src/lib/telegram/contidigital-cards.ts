@@ -118,12 +118,6 @@ export interface StructuredTelegramCard {
   replyMarkup: TelegramReplyMarkup;
 }
 
-interface TableColumnSpec {
-  header: string;
-  maxWidth: number;
-  align?: 'left' | 'right';
-}
-
 const MAX_TELEGRAM_HTML_CHARS = 3850;
 const MAX_CALLBACK_BYTES = 64;
 
@@ -161,100 +155,64 @@ export function encodeTelegramCallback(prefix: string, rawQuery: string): string
 
 function formatDzd(value: unknown): string {
   const num = Number(value);
-  if (!Number.isFinite(num)) return '-';
+  if (!Number.isFinite(num)) return '—';
   return `${Math.round(num).toLocaleString('en-US')} دج`;
-}
-
-function formatDzdCompact(value: unknown): string {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return '-';
-  return `${Math.round(num)} DA`;
 }
 
 function formatUsd(value: unknown): string {
   const num = Number(value);
-  if (!Number.isFinite(num)) return '-';
+  if (!Number.isFinite(num)) return '—';
   return `$${num.toFixed(2)}`;
 }
 
-function formatStockCompact(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '-';
+function formatStockAr(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : '-';
+    return Number.isFinite(value) ? value.toLocaleString('en-US') : '—';
   }
   const s = String(value).trim();
-  if (/^unlimited$/i.test(s)) return 'Inf';
-  if (/^in\s*stock$/i.test(s)) return 'OK';
-  return s;
+  if (/^unlimited$/i.test(s)) return 'غير محدود';
+  if (/^in\s*stock$/i.test(s)) return 'متوفر';
+  return escapeTelegramCardHtml(s);
 }
 
-/**
- * Removes wide emojis/control characters inside <pre> table cells so monospace columns align cleanly.
- */
-function sanitizeTableCell(value: unknown, maxWidth: number): string {
-  const cleaned = String(value ?? '')
-    .replace(/[\p{Extended_Pictographic}\uFE0E\uFE0F\u200D]/gu, '')
-    .replace(/[\r\n\t|]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (cleaned.length <= maxWidth) return cleaned;
-  if (maxWidth <= 2) return cleaned.slice(0, maxWidth);
-  return `${cleaned.slice(0, maxWidth - 2)}..`;
+function resolveRankBadge(index: number): string {
+  if (index === 0) return '🥇';
+  if (index === 1) return '🥈';
+  if (index === 2) return '🥉';
+  return `${index + 1}.`;
 }
 
-function padCell(text: string, width: number, align: 'left' | 'right' = 'left'): string {
-  if (text.length >= width) return text.slice(0, width);
-  const pad = ' '.repeat(width - text.length);
-  return align === 'right' ? `${pad}${text}` : `${text}${pad}`;
-}
-
-/**
- * Builds an aligned monospace Markdown-style table inside <pre>...</pre>.
- */
-function buildMonospaceTable(
-  columns: TableColumnSpec[],
-  rawRows: string[][],
-  maxPreChars = 2400,
-): { html: string; shownCount: number; omittedCount: number } {
-  const sanitizedRows = rawRows.map((row) =>
-    columns.map((col, idx) => sanitizeTableCell(row[idx] ?? '-', col.maxWidth)),
-  );
-
-  const widths = columns.map((col, idx) => {
-    const cellMax = sanitizedRows.reduce((max, r) => Math.max(max, r[idx].length), 0);
-    return Math.min(col.maxWidth, Math.max(col.header.length, cellMax));
-  });
-
-  const formatRow = (cells: string[]) =>
-    cells.map((cell, idx) => padCell(cell, widths[idx], columns[idx].align)).join(' | ');
-
-  const headerLine = formatRow(columns.map((c) => c.header));
-  const dividerLine = widths.map((w) => '-'.repeat(w)).join('-+-');
-
-  const lines: string[] = [headerLine, dividerLine];
-  let totalLen = headerLine.length + dividerLine.length + 14;
-  let shownCount = 0;
-
-  for (const row of sanitizedRows) {
-    const rowLine = formatRow(row);
-    if (totalLen + rowLine.length + 1 > maxPreChars && shownCount > 0) {
-      break;
-    }
-    lines.push(rowLine);
-    totalLen += rowLine.length + 1;
-    shownCount += 1;
+function resolveDeliveryLabel(deliveryType: string | undefined): string {
+  switch ((deliveryType || '').toLowerCase()) {
+    case 'auto':
+    case 'auto_code':
+    case 'instant':
+      return '⚡ تلقائي';
+    case 'aiverse':
+      return '🌐 Aiverse';
+    case 'prodseller':
+      return '🌐 ProdSeller';
+    default:
+      return '📩 يدوي';
   }
+}
 
-  return {
-    html: `<pre>${escapeTelegramCardHtml(lines.join('\n'))}</pre>`,
-    shownCount,
-    omittedCount: Math.max(0, sanitizedRows.length - shownCount),
-  };
+function formatSupplierBadge(offer: SupplierExternalOffer): string {
+  const storeName = escapeTelegramCardHtml(
+    String(offer.supplier || 'مورد').replace(/\s*\(@[^)]+\)/g, '').trim(),
+  );
+  if (offer.supplierBot && offer.supplierBotUrl && /^https:\/\//i.test(offer.supplierBotUrl)) {
+    return `🤖 <a href="${escapeTelegramCardHtml(offer.supplierBotUrl)}">${escapeTelegramCardHtml(offer.supplierBot)}</a> (${storeName})`;
+  }
+  if (offer.supplierBot) {
+    return `🤖 <code>${escapeTelegramCardHtml(offer.supplierBot)}</code> (${storeName})`;
+  }
+  return `🏪 <b>${storeName}</b>`;
 }
 
 function extractWalletBalance(wallet: Record<string, unknown> | null | undefined): string {
-  if (!wallet || typeof wallet !== 'object') return 'N/A';
+  if (!wallet || typeof wallet !== 'object') return 'غير متاح';
 
   const nestedData =
     wallet.data && typeof wallet.data === 'object'
@@ -282,11 +240,11 @@ function extractWalletBalance(wallet: Record<string, unknown> | null | undefined
       if (Number.isFinite(parsed) && /^\$?\s*[0-9]+(\.[0-9]+)?$/.test(cleaned)) {
         return `$${parsed.toFixed(2)}`;
       }
-      return cleaned;
+      return escapeTelegramCardHtml(cleaned);
     }
   }
 
-  return 'Active';
+  return 'متصل';
 }
 
 function resolveSiteUrl(): string {
@@ -294,25 +252,26 @@ function resolveSiteUrl(): string {
   return raw.replace(/\/+$/, '');
 }
 
-function resolveCompactSupplierName(offer: SupplierExternalOffer): string {
-  if (offer.supplierBot && offer.supplierBot.trim()) {
-    return offer.supplierBot.trim();
-  }
-  return String(offer.supplier || 'Supplier').replace(/\s*\(@[^)]+\)/g, '').trim();
-}
+function assembleCardSafely(header: string, blocks: string[], footerLine: string): string {
+  const out: string[] = [header];
+  let len = header.length + footerLine.length + 4;
+  let omitted = 0;
 
-function assembleCardSafely(parts: string[], footerLine: string): string {
-  const out: string[] = [];
-  let len = footerLine.length + 4;
-  for (const part of parts) {
-    if (!part) continue;
-    const addition = out.length === 0 ? part : `\n\n${part}`;
-    if (len + addition.length > MAX_TELEGRAM_HTML_CHARS && out.length > 0) {
-      break;
+  for (const block of blocks) {
+    if (!block) continue;
+    const addition = `\n\n${block}`;
+    if (len + addition.length > MAX_TELEGRAM_HTML_CHARS) {
+      omitted += 1;
+      continue;
     }
     out.push(addition);
     len += addition.length;
   }
+
+  if (omitted > 0) {
+    out.push(`\n\n<i>… و${omitted} بطاقات إضافية عبر الأزرار أو البحث الشامل.</i>`);
+  }
+
   if (footerLine) {
     out.push(`\n\n${footerLine}`);
   }
@@ -336,222 +295,173 @@ export function buildContidigitalSupplierCard(
   const localCount = Number(data.localMatchingCount ?? localOffers.length);
   const extCount = Number(data.externalMatchingCount ?? externalOffers.length);
 
-  const headerPart = [
-    '🏪 <b>جدول مقارنة الموردين — CONTIDIGITAL</b>',
+  const header = [
+    '🏪 <b>عروض الموردين — CONTIDIGITAL</b>',
     [
       query && query !== '(all)'
         ? `🔍 <b>البحث:</b> <code>${escapeTelegramCardHtml(query)}</code>`
         : '🔍 <b>العرض:</b> الكل',
-      `💱 <code>${rate > 0 ? `${Math.round(rate).toLocaleString('en-US')} دج/$` : '-'}</code>`,
-      `📦 المتجر: <code>${localCount}</code>`,
-      `🌐 الموردين: <code>${extCount}</code>`,
-    ].join('  |  '),
+      `💱 <code>${rate > 0 ? `${Math.round(rate).toLocaleString('en-US')} دج/$` : '—'}</code>`,
+    ].join('  ·  '),
+    `📦 عروض المتجر: <code>${localCount}</code>  ·  🌐 عروض الموردين: <code>${extCount}</code>`,
+    '━━━━━━━━━━━━━━',
   ].join('\n');
 
-  const bodyParts: string[] = [headerPart];
+  const blocks: string[] = [];
 
   if (tab === 'best') {
-    const sourceDeals = bestDeals.length > 0 ? bestDeals : externalOffers.slice(0, 10);
+    const sourceDeals = bestDeals.length > 0 ? bestDeals : externalOffers.slice(0, 8);
     if (sourceDeals.length === 0 && matchedBots.length > 0) {
-      const botRows = matchedBots.slice(0, 12).map((b, i) => [
-        String(i + 1),
-        b.kind === 'bot_only' ? 'Manual' : b.kind === 'offline_api' ? '404' : 'API',
-        b.botUsername || '-',
-        b.name,
-      ]);
-      const tbl = buildMonospaceTable(
-        [
-          { header: '#', maxWidth: 2, align: 'right' },
-          { header: 'Type', maxWidth: 6 },
-          { header: 'Bot', maxWidth: 22 },
-          { header: 'Store', maxWidth: 22 },
-        ],
-        botRows,
-      );
-      bodyParts.push(tbl.html);
-      const links = matchedBots.slice(0, 5).map((b) => {
-        const link =
+      for (const b of matchedBots.slice(0, 8)) {
+        const icon = b.kind === 'bot_only' ? '📩' : b.kind === 'offline_api' ? '⚠️' : '🤖';
+        const botLink =
           b.botUsername && b.botUrl
             ? `<a href="${escapeTelegramCardHtml(b.botUrl)}">${escapeTelegramCardHtml(b.botUsername)}</a>`
-            : escapeTelegramCardHtml(b.botUsername || b.name);
-        return `▫️ ${link} — <b>${escapeTelegramCardHtml(b.name)}</b>`;
-      });
-      bodyParts.push(`🔗 <b>روابط البوتات:</b>\n${links.join('\n')}`);
+            : `<code>${escapeTelegramCardHtml(b.botUsername || b.id)}</code>`;
+        blocks.push(
+          [
+            `<blockquote>${icon} <b>${escapeTelegramCardHtml(b.name)}</b>`,
+            `🔗 البوت: ${botLink}`,
+            b.note ? `ℹ️ <i>${escapeTelegramCardHtml(b.note)}</i>` : '✅ مسجّل في دليل الموردين',
+          ].join('\n') + '</blockquote>',
+        );
+      }
     } else if (sourceDeals.length === 0) {
-      bodyParts.push(
-        '⚠️ <b>لا توجد نتائج مطابقة من الموردين الخارجيين حالياً.</b>\nجرّب تبويب <b>🤖 بوتات الموردين</b> أو <b>📦 عروض المتجر</b>.',
+      blocks.push(
+        '<blockquote>⚠️ <b>لا توجد نتائج مطابقة من الموردين حالياً.</b>\nجرّب تبويب <b>🤖 بوتات الموردين</b> أو <b>📦 عروض المتجر</b>.</blockquote>',
       );
     } else {
-      const rows = sourceDeals.slice(0, 10).map((deal, idx) => [
-        String(idx + 1),
-        formatUsd(deal.costUsd),
-        formatDzdCompact(deal.liveCostDzd),
-        formatStockCompact(deal.stock),
-        resolveCompactSupplierName(deal),
-        deal.name || '-',
-      ]);
-
-      const tbl = buildMonospaceTable(
-        [
-          { header: '#', maxWidth: 2, align: 'right' },
-          { header: 'USD', maxWidth: 7, align: 'right' },
-          { header: 'DZD', maxWidth: 8, align: 'right' },
-          { header: 'Stk', maxWidth: 4, align: 'right' },
-          { header: 'Supplier / Bot', maxWidth: 20 },
-          { header: 'Product', maxWidth: 28 },
-        ],
-        rows,
-      );
-      bodyParts.push(tbl.html);
-
-      const topLinks = sourceDeals.slice(0, 5).map((deal, idx) => {
-        const extId = escapeTelegramCardHtml(deal.externalId || '-');
-        const botPart =
-          deal.supplierBot && deal.supplierBotUrl && /^https:\/\//i.test(deal.supplierBotUrl)
-            ? `<a href="${escapeTelegramCardHtml(deal.supplierBotUrl)}">${escapeTelegramCardHtml(deal.supplierBot)}</a>`
-            : escapeTelegramCardHtml(resolveCompactSupplierName(deal));
-        return `▫️ <b>#${idx + 1}</b> ${botPart} · ID: <code>${extId}</code> · بيع مقترح: <b>${formatDzd(deal.suggestedSellDzd)}</b>`;
-      });
-      bodyParts.push(`🔗 <b>معرّفات النسخ وروابط البوتات:</b>\n${topLinks.join('\n')}`);
+      for (const [idx, deal] of sourceDeals.slice(0, 6).entries()) {
+        const badge = resolveRankBadge(idx);
+        const name = escapeTelegramCardHtml(deal.name || 'عرض بدون اسم');
+        const extId = escapeTelegramCardHtml(deal.externalId || '—');
+        blocks.push(
+          [
+            `<blockquote>${badge} <b>${name}</b>`,
+            `💵 <b>${formatDzd(deal.liveCostDzd)}</b> (<code>${formatUsd(deal.costUsd)}</code>)  ·  بيع: <b>${formatDzd(deal.suggestedSellDzd)}</b>  ·  📦 <code>${formatStockAr(deal.stock)}</code>`,
+            `${formatSupplierBadge(deal)}  ·  🆔 <code>${extId}</code></blockquote>`,
+          ].join('\n'),
+        );
+      }
 
       if (localOffers.length > 0) {
-        const localMini = localOffers.slice(0, 2).map((o) => {
-          const stk = Number(o.stock ?? 0) + Number(o.unusedAutoCodesCount ?? 0);
-          return `   ${o.active ? '✅' : '⏸️'} <b>${escapeTelegramCardHtml(o.productName || '')}</b> (${escapeTelegramCardHtml(o.offerName || '')}) — <b>${formatDzd(o.sellingPriceDzd)}</b> · مخزون: <code>${stk}</code>`;
+        const localLines = localOffers.slice(0, 3).map((offer) => {
+          const stk = Number(offer.stock ?? 0) + Number(offer.unusedAutoCodesCount ?? 0);
+          return `${offer.active ? '✅' : '⏸️'} <b>${escapeTelegramCardHtml(offer.productName || '')}</b> (${escapeTelegramCardHtml(offer.offerName || '')}) — <b>${formatDzd(offer.sellingPriceDzd)}</b> · مخزون: <code>${stk}</code>`;
         });
-        bodyParts.push(`📦 <b>المتوفر في متجرك (${localOffers.length}):</b>\n${localMini.join('\n')}`);
+        blocks.push(
+          `<blockquote>📦 <b>المتوفر في متجرك (${localOffers.length}):</b>\n${localLines.join('\n')}</blockquote>`,
+        );
       }
     }
   } else if (tab === 'local') {
     if (localOffers.length === 0) {
-      bodyParts.push('📦 <b>لا توجد عروض مطابقة داخل متجر CONTIDIGITAL لهذه الكلمة.</b>');
+      blocks.push('<blockquote>📦 <b>لا توجد عروض مطابقة داخل متجر CONTIDIGITAL لهذه الكلمة.</b></blockquote>');
     } else {
-      const rows = localOffers.slice(0, 15).map((offer, idx) => [
-        String(idx + 1),
-        formatDzdCompact(offer.sellingPriceDzd),
-        formatUsd(offer.costUsd),
-        String(offer.stock ?? 0),
-        String(offer.unusedAutoCodesCount ?? 0),
-        `${offer.productName || ''} - ${offer.offerName || ''}`,
-      ]);
-      const tbl = buildMonospaceTable(
-        [
-          { header: '#', maxWidth: 2, align: 'right' },
-          { header: 'Sell', maxWidth: 8, align: 'right' },
-          { header: 'Cost', maxWidth: 6, align: 'right' },
-          { header: 'Stk', maxWidth: 4, align: 'right' },
-          { header: 'Code', maxWidth: 4, align: 'right' },
-          { header: 'Product - Offer', maxWidth: 28 },
-        ],
-        rows,
-        2800,
-      );
-      bodyParts.push(tbl.html);
-      if (tbl.omittedCount > 0) {
-        bodyParts.push(`<i>… وهناك ${tbl.omittedCount} عروض أخرى داخل إدارة المنتجات.</i>`);
+      for (const [idx, offer] of localOffers.slice(0, 8).entries()) {
+        const pName = escapeTelegramCardHtml(offer.productName || 'منتج');
+        const oName = escapeTelegramCardHtml(offer.offerName || 'عرض');
+        const status = offer.active ? '✅ نشط' : '⏸️ متوقف';
+        blocks.push(
+          [
+            `<blockquote>🔹 <b>${idx + 1}. ${pName}</b> — ${oName}`,
+            `💰 البيع: <b>${formatDzd(offer.sellingPriceDzd)}</b> (<code>${formatUsd(offer.sellingPriceUsd)}</code>)  ·  التكلفة: <code>${formatUsd(offer.costUsd)}</code>`,
+            `📦 مخزون: <code>${Number(offer.stock ?? 0)}</code>  ·  🔑 أكواد: <code>${Number(offer.unusedAutoCodesCount ?? 0)}</code>  ·  ${resolveDeliveryLabel(offer.deliveryType)} · ${status}</blockquote>`,
+          ].join('\n'),
+        );
       }
     }
   } else if (tab === 'all') {
     if (externalOffers.length === 0) {
-      bodyParts.push('🌐 <b>لا توجد عروض خارجية مطابقة حالياً.</b>');
+      blocks.push('<blockquote>🌐 <b>لا توجد عروض خارجية مطابقة حالياً.</b></blockquote>');
     } else {
-      const rows = externalOffers.slice(0, 18).map((offer, idx) => [
-        String(idx + 1),
-        formatUsd(offer.costUsd),
-        formatDzdCompact(offer.liveCostDzd),
-        formatStockCompact(offer.stock),
-        resolveCompactSupplierName(offer),
-        offer.name || '-',
-      ]);
-      const tbl = buildMonospaceTable(
-        [
-          { header: '#', maxWidth: 2, align: 'right' },
-          { header: 'USD', maxWidth: 7, align: 'right' },
-          { header: 'DZD', maxWidth: 8, align: 'right' },
-          { header: 'Stk', maxWidth: 4, align: 'right' },
-          { header: 'Supplier / Bot', maxWidth: 20 },
-          { header: 'Product', maxWidth: 28 },
-        ],
-        rows,
-        3000,
-      );
-      bodyParts.push(tbl.html);
-      if (tbl.omittedCount > 0) {
-        bodyParts.push(`<i>… وهناك ${tbl.omittedCount} عروض إضافية في البحث الشامل بالموقع.</i>`);
+      for (const [idx, offer] of externalOffers.slice(0, 10).entries()) {
+        const name = escapeTelegramCardHtml(offer.name || 'عرض');
+        const extId = escapeTelegramCardHtml(offer.externalId || '—');
+        blocks.push(
+          [
+            `<blockquote><b>${idx + 1}. ${name}</b>`,
+            `💵 <b>${formatDzd(offer.liveCostDzd)}</b> (<code>${formatUsd(offer.costUsd)}</code>) · بيع: <b>${formatDzd(offer.suggestedSellDzd)}</b> · 📦 <code>${formatStockAr(offer.stock)}</code>`,
+            `${formatSupplierBadge(offer)} · 🆔 <code>${extId}</code></blockquote>`,
+          ].join('\n'),
+        );
       }
     }
   } else if (tab === 'bots') {
     const listToShow = directoryBots.length > 0 ? directoryBots : matchedBots;
     if (listToShow.length === 0) {
-      bodyParts.push('🤖 <b>لا توجد بوتات موردين مسجلة في الرد الحالي.</b>');
+      blocks.push('<blockquote>🤖 <b>لا توجد بوتات موردين مسجلة في الرد الحالي.</b></blockquote>');
     } else {
-      const rows = listToShow.slice(0, 22).map((b, i) => [
-        String(i + 1),
-        b.kind === 'bot_only' ? 'Manual' : b.kind === 'offline_api' ? '404' : 'API',
-        b.botUsername || '-',
-        b.name,
-      ]);
-      const tbl = buildMonospaceTable(
-        [
-          { header: '#', maxWidth: 2, align: 'right' },
-          { header: 'Type', maxWidth: 6 },
-          { header: 'Telegram Bot', maxWidth: 22 },
-          { header: 'Store', maxWidth: 20 },
-        ],
-        rows,
-        2400,
-      );
-      bodyParts.push(tbl.html);
+      const apiWithBot = listToShow.filter((b) => b.kind === 'api' && b.botUsername);
+      const botOnly = listToShow.filter((b) => b.kind === 'bot_only');
+      const offline = listToShow.filter((b) => b.kind === 'offline_api');
 
-      const quickLinks = listToShow
-        .filter((b) => b.botUsername && b.botUrl)
-        .slice(0, 12)
-        .map(
-          (b) =>
-            `<a href="${escapeTelegramCardHtml(b.botUrl!)}">${escapeTelegramCardHtml(b.botUsername!)}</a>`,
+      const formatLink = (b: SupplierDirectoryEntry) =>
+        b.botUsername && b.botUrl
+          ? `<a href="${escapeTelegramCardHtml(b.botUrl)}">${escapeTelegramCardHtml(b.botUsername)}</a>`
+          : `<code>${escapeTelegramCardHtml(b.botUsername || b.id)}</code>`;
+
+      if (apiWithBot.length > 0) {
+        const rows = apiWithBot.map((b) => `▫️ ${formatLink(b)} — ${escapeTelegramCardHtml(b.name)}`);
+        blocks.push(`<blockquote>🟢 <b>بوتات API المباشرة (${apiWithBot.length}):</b>\n${rows.join('\n')}</blockquote>`);
+      }
+      if (botOnly.length > 0) {
+        const rows = botOnly.map((b) => `▫️ ${formatLink(b)} — ${escapeTelegramCardHtml(b.name)}`);
+        blocks.push(`<blockquote>📩 <b>بوتات يدوية بدون API (${botOnly.length}):</b>\n${rows.join('\n')}</blockquote>`);
+      }
+      if (offline.length > 0) {
+        const rows = offline.map(
+          (b) => `▫️ ${formatLink(b)} — ${escapeTelegramCardHtml(b.name)}${b.note ? ` (${escapeTelegramCardHtml(b.note)})` : ''}`,
         );
-      if (quickLinks.length > 0) {
-        bodyParts.push(`🔗 <b>فتح مباشر:</b> ${quickLinks.join('  •  ')}`);
+        blocks.push(`<blockquote>⚠️ <b>بانتظار تحديث الرابط (${offline.length}):</b>\n${rows.join('\n')}</blockquote>`);
       }
     }
   } else {
     const g2gText = data.balances?.g2gConfigured
-      ? `OK (${Number(data.balances?.g2gServicesCount ?? 0)})`
-      : 'OFF';
+      ? `✅ متصل (${Number(data.balances?.g2gServicesCount ?? 0)} خدمة)`
+      : '⚪ غير مفعّل';
 
     if (wallets.length > 0) {
-      const sorted = [...wallets].sort((a, b) => (b.balanceUsd ?? -1) - (a.balanceUsd ?? -1));
-      const rows = sorted.map((w) => [
-        w.botUsername || w.name,
-        w.ok && w.balanceUsd !== null ? `$${w.balanceUsd.toFixed(2)} ${w.currency || 'USD'}` : 'N/A',
-        w.ok ? 'OK' : w.rawStatus || 'Err',
-      ]);
-      rows.push(['G2G Marketplace', '-', g2gText]);
-      const tbl = buildMonospaceTable(
-        [
-          { header: 'Supplier / Bot', maxWidth: 22 },
-          { header: 'Balance', maxWidth: 12, align: 'right' },
-          { header: 'Status', maxWidth: 8 },
-        ],
-        rows,
-        3000,
-      );
-      bodyParts.push(tbl.html);
+      const funded = wallets
+        .filter((w) => w.ok && (w.balanceUsd ?? 0) > 0)
+        .sort((a, b) => (b.balanceUsd ?? 0) - (a.balanceUsd ?? 0));
+      const zeroOk = wallets.filter((w) => w.ok && (w.balanceUsd ?? 0) <= 0);
+      const errored = wallets.filter((w) => !w.ok);
+
+      if (funded.length > 0) {
+        const fundedRows = funded.map((w) => {
+          const handle =
+            w.botUsername && w.botUrl
+              ? `<a href="${escapeTelegramCardHtml(w.botUrl)}">${escapeTelegramCardHtml(w.botUsername)}</a> (${escapeTelegramCardHtml(w.name)})`
+              : `<b>${escapeTelegramCardHtml(w.name)}</b>`;
+          return `💵 ${handle} — <b>$${Number(w.balanceUsd).toFixed(2)} ${escapeTelegramCardHtml(w.currency || 'USD')}</b>`;
+        });
+        blocks.push(`<blockquote>💰 <b>محافظ مشحونة جاهزة للشراء (${funded.length}):</b>\n${fundedRows.join('\n')}</blockquote>`);
+      }
+
+      if (zeroOk.length > 0) {
+        const names = zeroOk.map((w) => escapeTelegramCardHtml(w.botUsername || w.name));
+        blocks.push(`<blockquote>⚪ <b>محافظ متصلة برصيد $0 (${zeroOk.length}):</b>\n${names.join(' · ')}</blockquote>`);
+      }
+
+      const extraLines = [`🔹 <b>G2G:</b> ${g2gText}`];
+      if (errored.length > 0) {
+        extraLines.push(
+          `⚠️ <b>تعذر فحص (${errored.length}):</b> ${errored.map((w) => escapeTelegramCardHtml(w.botUsername || w.name)).join(' · ')}`,
+        );
+      }
+      blocks.push(`<blockquote>${extraLines.join('\n')}</blockquote>`);
     } else {
       const aiverse = extractWalletBalance(data.balances?.aiverseHub);
       const prodSeller = extractWalletBalance(data.balances?.prodSeller);
-      const tbl = buildMonospaceTable(
+      blocks.push(
         [
-          { header: 'Supplier', maxWidth: 22 },
-          { header: 'Balance', maxWidth: 12, align: 'right' },
-        ],
-        [
-          ['AiverseHub', aiverse],
-          ['@ProdSellerBot', prodSeller],
-          ['G2G', g2gText],
-        ],
+          '<blockquote>💰 <b>أرصدة الموردين:</b>',
+          `🔹 <b>AiverseHub:</b> <code>${aiverse}</code>`,
+          `🔹 <b>@ProdSellerBot:</b> <code>${prodSeller}</code>`,
+          `🔹 <b>G2G:</b> ${g2gText}</blockquote>`,
+        ].join('\n'),
       );
-      bodyParts.push(tbl.html);
     }
   }
 
@@ -559,12 +469,12 @@ export function buildContidigitalSupplierCard(
     best: '🏆 أفضل الموردين',
     local: '📦 عروض المتجر',
     all: '📋 كل النتائج',
-    bal: '💰 أرصدة الموردين',
+    bal: '💰 الأرصدة',
     bots: '🤖 بوتات الموردين',
   };
 
-  const footerLine = `<i>التبويب: ${tabTitles[tab]} — استخدم أزرار البوت بالأسفل للتبديل أو فتح بوت المورد مباشرة.</i>`;
-  const text = assembleCardSafely(bodyParts, footerLine);
+  const footerLine = `<i>التبويب النشط: ${tabTitles[tab]} — بدّل العرض أو افتح البوت مباشرة من الأزرار بالأسفل.</i>`;
+  const text = assembleCardSafely(header, blocks, footerLine);
 
   const botShortcutButtons: TelegramInlineButton[] = [];
   const seenBotUrls = new Set<string>();
@@ -659,70 +569,56 @@ export function buildContidigitalProductCard(
   const products = Array.isArray(data.products) ? data.products : [];
   const totalCount = Number(data.count ?? products.length);
 
-  const headerPart = [
-    '📦 <b>جدول منتجات ومخزون متجر CONTIDIGITAL</b>',
+  const header = [
+    '📦 <b>منتجات ومخزون متجر CONTIDIGITAL</b>',
     [
-      query ? `🔍 <b>التصفية:</b> <code>${escapeTelegramCardHtml(query)}</code>` : '🔍 <b>العرض:</b> الكل',
-      `📊 ${mode === 'low' ? '⚠️ نقص المخزون' : '📋 الكل'}`,
-      `🔢 <b>العدد:</b> <code>${totalCount}</code>`,
-    ].join('  |  '),
+      query ? `🔍 <b>التصفية:</b> <code>${escapeTelegramCardHtml(query)}</code>` : '🔍 <b>العرض:</b> كافة المنتجات',
+      mode === 'low' ? '⚠️ نقص المخزون فقط' : '📋 الكل',
+      `🔢 <code>${totalCount}</code>`,
+    ].join('  ·  '),
+    '━━━━━━━━━━━━━━',
   ].join('\n');
 
-  const bodyParts: string[] = [headerPart];
+  const blocks: string[] = [];
 
   if (products.length === 0) {
-    bodyParts.push(
+    blocks.push(
       mode === 'low'
-        ? '✅ <b>لا توجد منتجات بنقص مخزون ضمن هذا البحث حالياً.</b>'
-        : '⚠️ <b>لم يتم العثور على منتجات مطابقة في المتجر.</b>\nاضغط على <b>🏪 قارن في الموردين</b> للبحث عند الموردين الخارجيين.',
+        ? '<blockquote>✅ <b>لا توجد منتجات بنقص مخزون ضمن هذا البحث حالياً.</b></blockquote>'
+        : '<blockquote>⚠️ <b>لم يتم العثور على منتجات مطابقة في المتجر.</b>\nاضغط على <b>🏪 قارن في الموردين</b> للبحث عند الموردين الخارجيين.</blockquote>',
     );
   } else {
-    const tableRows: string[][] = [];
-    for (const product of products.slice(0, 15)) {
+    for (const product of products.slice(0, 8)) {
+      const pin = product.pinned ? '📌' : '🔹';
+      const vis = product.visible ? '👁️ ظاهر' : '🙈 مخفي';
+      const cat = product.category ? ` · 🏷️ ${escapeTelegramCardHtml(product.category)}` : '';
       const offers = Array.isArray(product.offers) ? product.offers : [];
-      if (offers.length === 0) {
-        tableRows.push([
-          product.name || '-',
-          '-',
-          '-',
-          '-',
-          '-',
-          '-',
-        ]);
-      } else {
-        for (const offer of offers.slice(0, 5)) {
-          tableRows.push([
-            product.name || '-',
-            offer.name || '-',
-            formatDzdCompact(offer.priceDzd),
-            formatUsd(offer.costUsd),
-            String(offer.stock ?? 0),
-            String(offer.unusedAutoCodes ?? 0),
-          ]);
-        }
-      }
+
+      const offerLines =
+        offers.length === 0
+          ? ['<i>لا توجد عروض مسجلة لهذا المنتج.</i>']
+          : offers.slice(0, 5).map((offer) => {
+              const status = offer.active ? '✅' : '⏸️';
+              const dur = offer.duration ? ` (${escapeTelegramCardHtml(offer.duration)})` : '';
+              const cost =
+                offer.costUsd !== null && offer.costUsd !== undefined
+                  ? ` · تكلفة: <code>${formatUsd(offer.costUsd)}</code>`
+                  : '';
+              return [
+                `${status} <b>${escapeTelegramCardHtml(offer.name || 'عرض')}</b>${dur}`,
+                `   💰 <b>${formatDzd(offer.priceDzd)}</b> (<code>${formatUsd(offer.priceUsd)}</code>)${cost}`,
+                `   📦 مخزون: <code>${Number(offer.stock ?? 0)}</code> · 🔑 أكواد: <code>${Number(offer.unusedAutoCodes ?? 0)}</code> · ${resolveDeliveryLabel(offer.deliveryType)}`,
+              ].join('\n');
+            });
+
+      blocks.push(
+        [
+          `<blockquote>${pin} <b>${escapeTelegramCardHtml(product.name || 'منتج')}</b>`,
+          `${vis}${cat} · 🛒 <code>${Number(product.salesCount ?? 0)}</code> مبيعة`,
+          ...offerLines,
+        ].join('\n') + '</blockquote>',
+      );
     }
-
-    const tbl = buildMonospaceTable(
-      [
-        { header: 'Product', maxWidth: 16 },
-        { header: 'Offer', maxWidth: 18 },
-        { header: 'Sell', maxWidth: 8, align: 'right' },
-        { header: 'Cost', maxWidth: 6, align: 'right' },
-        { header: 'Stk', maxWidth: 3, align: 'right' },
-        { header: 'Cod', maxWidth: 3, align: 'right' },
-      ],
-      tableRows,
-      2600,
-    );
-    bodyParts.push(tbl.html);
-
-    const statusLines = products.slice(0, 6).map((p) => {
-      const pin = p.pinned ? '📌' : '🔹';
-      const vis = p.visible ? '👁️ ظاهر' : '🙈 مخفي';
-      return `${pin} <b>${escapeTelegramCardHtml(p.name || 'منتج')}</b> — ${vis} · مبيعات: <code>${Number(p.salesCount ?? 0)}</code>`;
-    });
-    bodyParts.push(`📊 <b>حالة المنتجات:</b>\n${statusLines.join('\n')}`);
   }
 
   const compareQuery =
@@ -738,7 +634,7 @@ export function buildContidigitalProductCard(
       : `${siteUrl}/shop`;
 
   const footerLine = `<i>عرض: ${mode === 'low' ? '⚠️ نقص المخزون' : '📦 كل المنتجات'} — اضغط أي زر بالأسفل للتصفية أو مقارنة الأسعار.</i>`;
-  const text = assembleCardSafely(bodyParts, footerLine);
+  const text = assembleCardSafely(header, blocks, footerLine);
 
   const inline_keyboard: TelegramInlineButton[][] = [
     [
