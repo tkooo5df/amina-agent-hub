@@ -171,35 +171,36 @@ export async function buildUsageReportText(tab: UsageTab): Promise<string> {
     const totalTokensToday = Object.values(todayByService).reduce((s, x) => s + x.tokens, 0);
 
     const lines = [
-      `تحليل الاستهلاك والخدمات (${snap.todayDate} | ${stamp})`,
-      '',
-      `- طلبات اليوم الناجحة: ${formatNumber(totalCallsToday)} | حدود الحصة (429): ${formatNumber(total429Today)}`,
-      `- إجمالي التوكنز اليوم: ${formatNumber(totalTokensToday)}`,
+      `📊 <b>تحليل الاستهلاك والخدمات</b>`,
+      `🕒 <code>${snap.todayDate} · ${stamp}</code>`,
+      '━━━━━━━━━━━━━━',
+      `▫️ <b>طلبات اليوم الناجحة:</b> <code>${formatNumber(totalCallsToday)}</code> | <b>حدود الحصة (429):</b> <code>${formatNumber(total429Today)}</code>`,
+      `▫️ <b>إجمالي التوكنز اليوم:</b> <code>${formatNumber(totalTokensToday)}</code>`,
       ''
     ];
 
     if (el.ok && el.limit) {
       const pct = Math.max(0, Math.round((el.remaining! / el.limit) * 100));
       lines.push(
-        `ElevenLabs (${el.tier} | الاحتياط الصوتي - Jessica ${el.modelId}):`,
-        `- المستهلك: ${formatNumber(el.used!)} / ${formatNumber(el.limit)} حرف`,
-        `- المتبقي: ${formatNumber(el.remaining!)} حرف (${pct}%)`
+        `🎙️ <b>ElevenLabs</b> (<code>${el.tier}</code> · ${el.modelId})`,
+        `▫️ <b>المستهلك:</b> <code>${formatNumber(el.used!)}</code> / <code>${formatNumber(el.limit)}</code> حرف`,
+        `▫️ <b>المتبقي:</b> <code>${formatNumber(el.remaining!)}</code> حرف (<b>${pct}%</b>)`
       );
     } else {
-      lines.push(`ElevenLabs: ${el.error || 'غير متصل'}`);
+      lines.push(`🎙️ <b>ElevenLabs:</b> ${el.error || 'غير متصل'}`);
     }
 
     lines.push('');
     if (pub && pub.ok) {
       lines.push(
-        `خادم النشر (localhost:3737): متصل [OK]`,
-        `- المجموعات: ${pub.data.counts.selectedGroups}/${pub.data.counts.groups} | الحالة: ${pub.data.runtime.status || 'stopped'}`
+        `🔌 <b>خادم النشر:</b> ✅ متصل`,
+        `▫️ المجموعات: <code>${pub.data.counts.selectedGroups}/${pub.data.counts.groups}</code> | الحالة: <code>${pub.data.runtime.status || 'stopped'}</code>`
       );
     } else {
-      lines.push(`خادم النشر (localhost:3737): غير متصل`);
+      lines.push(`🔌 <b>خادم النشر:</b> ⚠️ غير متصل`);
     }
 
-    lines.push('', 'اختر من الأزرار أسفله للتفاصيل الدقيقة:');
+    lines.push('━━━━━━━━━━━━━━', '👇 <i>اختر من الأزرار أسفله للتفاصيل الدقيقة:</i>');
     return lines.join('\n');
   }
 
@@ -209,7 +210,11 @@ export async function buildUsageReportText(tab: UsageTab): Promise<string> {
     const list = entries.length > 0 ? entries : allEntries;
     const scopeLabel = entries.length > 0 ? `اليوم (${snap.todayDate})` : 'الإجمالي الكلي';
 
-    const lines = [`تفصيل استهلاك النماذج (${scopeLabel} | ${stamp})`, ''];
+    const lines = [
+      `🧠 <b>تفصيل استهلاك النماذج</b>`,
+      `🕒 <code>${scopeLabel} · ${stamp}</code>`,
+      '━━━━━━━━━━━━━━'
+    ];
     if (list.length === 0) {
       lines.push('لا توجد طلبات مسجلة بعد في هذه الجلسة. أرسل صوتاً أو نصاً ثم اضغط تحديث.');
       return lines.join('\n');
@@ -221,15 +226,15 @@ export async function buildUsageReportText(tab: UsageTab): Promise<string> {
       const avgMs = totalReqs > 0 ? Math.round(b.totalLatencyMs / totalReqs) : 0;
       const metric =
         b.inputTokens + b.outputTokens > 0
-          ? ` | ${formatNumber(b.inputTokens + b.outputTokens)} tok`
+          ? ` · ${formatNumber(b.inputTokens + b.outputTokens)} tok`
           : b.characters > 0
-            ? ` | ${formatNumber(b.characters)} حرف`
+            ? ` · ${formatNumber(b.characters)} حرف`
             : b.bytes > 0
-              ? ` | ${formatBytesMb(b.bytes)}`
+              ? ` · ${formatBytesMb(b.bytes)}`
               : '';
       lines.push(
-        `• [${b.service.toUpperCase()}] ${b.provider}/${b.model}`,
-        `  ناجح: ${b.callsOk} | 429: ${b.calls429} | خطأ: ${b.callsError}${metric} | ${avgMs}ms`
+        `🔹 <b>[${b.service.toUpperCase()}]</b> <code>${b.provider}/${b.model}</code>`,
+        `   ▫️ ناجح: <b>${b.callsOk}</b> · 429: <b>${b.calls429}</b> · خطأ: <b>${b.callsError}</b>${metric} · <code>${avgMs}ms</code>`
       );
     }
     return lines.join('\n');
@@ -241,35 +246,36 @@ export async function buildUsageReportText(tab: UsageTab): Promise<string> {
     const ttsAll = Object.values(snap.allTime).filter((b) => b.service === 'tts');
 
     const lines = [
-      `تحليل محركات الصوت والرصيد (${stamp})`,
-      '',
-      'الأولوية الحالية:',
-      '1. الأساسي: Gemini 3.8 Flash TTS / Lite TTS (Aoede)',
-      '2. الثانوي عند 429: ElevenLabs Jessica (eleven_v3 - صوت فقط)',
-      '3. الاحتياط المجاني: Edge Neural (ar-DZ-AminaNeural)',
-      '4. احتياط أخير: Gemini 3.1/2.5 TTS -> Google TTS',
+      `🎙️ <b>تحليل محركات الصوت والرصيد</b>`,
+      `🕒 <code>${stamp}</code>`,
+      '━━━━━━━━━━━━━━',
+      '<b>الأولوية الحالية:</b>',
+      '▫️ <b>1. الأساسي:</b> <code>Gemini 3.8 Flash TTS</code>',
+      '▫️ <b>2. الثانوي (429):</b> <code>ElevenLabs Jessica (eleven_v3)</code>',
+      '▫️ <b>3. الاحتياط المجاني:</b> <code>Edge Neural (ar-DZ-AminaNeural)</code>',
+      '▫️ <b>4. احتياط أخير:</b> <code>Gemini 3.1/2.5 TTS</code>',
       ''
     ];
 
     if (el.ok && el.limit) {
       lines.push(
-        `رصيد ElevenLabs (${el.tier}):`,
-        `- المستعمل: ${formatNumber(el.used!)} / ${formatNumber(el.limit)} حرف`,
-        `- المتبقي: ${formatNumber(el.remaining!)} حرف`,
-        `- التجدد القادم: ${el.resetIso || 'شهري'}`
+        `<b>رصيد ElevenLabs</b> (<code>${el.tier}</code>):`,
+        `▫️ <b>المستعمل:</b> <code>${formatNumber(el.used!)}</code> / <code>${formatNumber(el.limit)}</code> حرف`,
+        `▫️ <b>المتبقي:</b> <code>${formatNumber(el.remaining!)}</code> حرف`,
+        `▫️ <b>التجدد القادم:</b> <code>${el.resetIso || 'شهري'}</code>`
       );
     } else {
-      lines.push(`رصيد ElevenLabs: ${el.error || 'غير متاح'}`);
+      lines.push(`<b>رصيد ElevenLabs:</b> ${el.error || 'غير متاح'}`);
     }
 
-    lines.push('', 'إحصائيات التوليد الصوتي (اليوم / الكلي):');
+    lines.push('', '<b>إحصائيات التوليد الصوتي:</b>');
     const source = ttsToday.length > 0 ? ttsToday : ttsAll;
     if (source.length === 0) {
-      lines.push('- لم يُسجل أي نطق بعد في هذه الجلسة.');
+      lines.push('▫️ لم يُسجل أي نطق بعد في هذه الجلسة.');
     } else {
       for (const b of source) {
         lines.push(
-          `• ${b.provider}/${b.model}: ناجح ${b.callsOk} | 429: ${b.calls429} | ${formatNumber(b.characters)} حرف | ${formatBytesMb(b.bytes)}`
+          `🔹 <code>${b.provider}/${b.model}</code>: ناجح <b>${b.callsOk}</b> · 429: <b>${b.calls429}</b> · ${formatNumber(b.characters)} حرف · ${formatBytesMb(b.bytes)}`
         );
       }
     }
@@ -287,57 +293,57 @@ export async function buildUsageReportText(tab: UsageTab): Promise<string> {
     const trToday = todayServices.translation || { ok: 0, tokens: 0 };
 
     const lines = [
-      `حالة واستهلاك الخدمات المرتبطة (${stamp})`,
-      '',
-      '1. خادم النشر (localhost:3737):'
+      `⚙️ <b>حالة واستهلاك الخدمات المرتبطة</b>`,
+      `🕒 <code>${stamp}</code>`,
+      '━━━━━━━━━━━━━━',
+      '<b>1. خادم النشر:</b>'
     ];
 
     if (pub && pub.ok) {
       const auth = pub.data.runtime.socialAuth;
       lines.push(
-        `- الاتصال: يعمل [OK] (${pub.data.workspaceId})`,
-        `- المجموعات: ${pub.data.counts.selectedGroups} محددة من ${pub.data.counts.groups}`,
-        `- الوسائط المصفوفة: ${pub.data.counts.socialMedia} | قوالب التعليقات: ${pub.data.counts.commentTemplates}`,
-        `- تيك توك: ${auth?.tiktokLoggedIn ? 'متصل' : 'غير مؤكد'} | إنستغرام: ${auth?.instagramLoggedIn ? 'متصل' : 'غير مؤكد'}`,
-        `- طلبات اليوم عبر البوت: ناجح ${pubToday.ok} | تعارض/حد ${pubToday.r429} | خطأ ${pubToday.err}`
+        `▫️ <b>الاتصال:</b> ✅ يعمل (<code>${pub.data.workspaceId}</code>)`,
+        `▫️ <b>المجموعات:</b> <code>${pub.data.counts.selectedGroups}/${pub.data.counts.groups}</code>`,
+        `▫️ <b>الوسائط المصفوفة:</b> <code>${pub.data.counts.socialMedia}</code> · قوالب: <code>${pub.data.counts.commentTemplates}</code>`,
+        `▫️ <b>تيك توك:</b> ${auth?.tiktokLoggedIn ? '✅ متصل' : '⚠️ غير مؤكد'} · <b>إنستغرام:</b> ${auth?.instagramLoggedIn ? '✅ متصل' : '⚠️ غير مؤكد'}`,
+        `▫️ <b>طلبات اليوم:</b> ناجح <b>${pubToday.ok}</b> · حد <b>${pubToday.r429}</b> · خطأ <b>${pubToday.err}</b>`
       );
     } else {
-      lines.push(`- الاتصال: متوقف أو غير متاح (${pub && !pub.ok ? pub.error : 'offline'})`);
+      lines.push(`▫️ <b>الاتصال:</b> ⚠️ متوقف (${pub && !pub.ok ? pub.error : 'offline'})`);
     }
 
     lines.push(
       '',
-      '2. Cloudinary (رفع الصور والفيديوهات):',
-      `- اليوم: ${cldToday.ok} ملف (${formatBytesMb(cldToday.bytes)})`,
-      `- الكلي المسجل: ${cldAll.ok} ملف (${formatBytesMb(cldAll.bytes)})`,
+      '<b>2. Cloudinary (رفع الصور والفيديوهات):</b>',
+      `▫️ <b>اليوم:</b> <code>${cldToday.ok}</code> ملف (<code>${formatBytesMb(cldToday.bytes)}</code>)`,
+      `▫️ <b>الكلي المسجل:</b> <code>${cldAll.ok}</code> ملف (<code>${formatBytesMb(cldAll.bytes)}</code>)`,
       '',
-      '3. الترجمة الثلاثية وتوليد العروض:',
-      `- عمليات اليوم: ${trToday.ok} عرض (${formatNumber(trToday.tokens)} توكن)`
+      '<b>3. الترجمة والتحليل:</b>',
+      `▫️ <b>عمليات اليوم:</b> <code>${trToday.ok}</code> (<code>${formatNumber(trToday.tokens)}</code> توكن)`
     );
 
     return lines.join('\n');
   }
 
   // live_check: lightweight live availability & quota probes
-  const [llmStatus, tts38Status, tts38LiteStatus, tts31Status, el, pub] = await Promise.all([
+  const [llmStatus, tts38Status, tts38LiteStatus, tts31Status, el] = await Promise.all([
     probeGeminiModelStatus('gemini-3-flash-preview', 'text'),
     probeGeminiModelStatus('gemini-3.8-flash-tts', 'tts'),
     probeGeminiModelStatus('gemini-3.8-flash-lite-tts', 'tts'),
     probeGeminiModelStatus('gemini-3.1-flash-tts-preview', 'tts'),
-    fetchElevenLabsSubscriptionSummary(),
-    getPublisherStatus().catch(() => null)
+    fetchElevenLabsSubscriptionSummary()
   ]);
 
   const lines = [
-    `فحص حصة النماذج والخدمات لحظياً (${stamp})`,
-    '',
-    `- المحادثة والمنطق (gemini-3-flash-preview): ${llmStatus}`,
-    `- الصوت الأساسي 1 (gemini-3.8-flash-tts): ${tts38Status}`,
-    `- الصوت الأساسي 2 (gemini-3.8-flash-lite-tts): ${tts38LiteStatus}`,
-    `- صوت Gemini 3.1 (gemini-3.1-flash-tts-preview): ${tts31Status}`,
-    `- ElevenLabs Jessica (${el.modelId}): ${el.ok ? `متاح [OK] (${formatNumber(el.remaining || 0)} حرف متبقي)` : el.error}`,
-    `- الصوت الجزائري المحلي (ar-DZ-AminaNeural): متاح محلياً [OK] (بلا حد يومي)`,
-    `- خادم النشر (localhost:3737): ${pub && pub.ok ? 'متاح [OK]' : 'غير متصل'}`
+    `⚡ <b>فحص حصة النماذج والخدمات لحظياً</b>`,
+    `🕒 <code>${stamp}</code>`,
+    '━━━━━━━━━━━━━━',
+    `▫️ <b>المحادثة والمنطق</b> (<code>gemini-3-flash-preview</code>): ${llmStatus}`,
+    `▫️ <b>الصوت الأساسي 1</b> (<code>gemini-3.8-flash-tts</code>): ${tts38Status}`,
+    `▫️ <b>الصوت الأساسي 2</b> (<code>gemini-3.8-flash-lite-tts</code>): ${tts38LiteStatus}`,
+    `▫️ <b>صوت Gemini 3.1</b> (<code>gemini-3.1-flash-tts-preview</code>): ${tts31Status}`,
+    `▫️ <b>ElevenLabs</b> (<code>${el.modelId}</code>): ${el.ok ? `✅ متاح (<code>${formatNumber(el.remaining || 0)}</code> حرف متبقي)` : el.error}`,
+    `▫️ <b>الصوت الجزائري المحلي</b>: ✅ متاح محلياً (بلا حد يومي)`
   ];
 
   return lines.join('\n');

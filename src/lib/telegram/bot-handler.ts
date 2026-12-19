@@ -34,6 +34,12 @@ import {
   getUsageInlineKeyboard,
   type UsageTab
 } from '@/lib/telegram/usage-menu';
+import {
+  formatTelegramHtml,
+  formatTelegramLinkList,
+  splitTelegramHtmlSafely,
+  stripTelegramHtml
+} from '@/lib/telegram/format-telegram';
 
 export interface TelegramVoiceFile {
   file_id: string;
@@ -130,8 +136,21 @@ export function getDefaultBotProfile(): TelegramBotProfile {
     workspaceLabel: 'CONTIDIGITAL',
     strictWorkspace: true,
     cloudinaryFolder: 'contidigital/telegram',
-    welcomeText:
-      'أهلاً البوس أمين، وش راك؟\nأنا أمينة — بوت DIGITMINE (@digitmine_bot) المخصص حصرياً لمتجر المنتجات الرقمية CONTIDIGITAL (https://www.contidigital.online) فقط، بدون أي ربط بأي مشروع آخر.\nتقدر تبعتلي لقطات العملاء، تطلب قراءة/رد المحادثات، مقارنة الموردين الـ19 والمخزون، المحاسبة والموظفين، الإعلانات، أو تعديل سعر الصرف بالصوت أو النص (/usage للاستهلاك، /voice للصوت، /reset لمحادثة جديدة).'
+    welcomeText: [
+      '💎 <b>أمينة — المساعد التنفيذي لمتجر CONTIDIGITAL</b>',
+      '━━━━━━━━━━━━━━',
+      'أهلاً <b>البوس أمين</b>، وش راك؟',
+      'هذا البوت (<code>@digitmine_bot</code>) مخصص حصرياً لمتجر المنتجات الرقمية <b>CONTIDIGITAL</b> فقط.',
+      '',
+      '<b>المهام المتاحة مباشرة:</b>',
+      '💬 <b>الرسائل والطلبات:</b> قراءة محادثات الزبائن، الرد عليها، وقبول الإيصالات',
+      '📸 <b>لقطات الشاشة:</b> تحليل صور الدفع والشراء وإضافة الأسماء والأسعار والمنتج',
+      '🏪 <b>الموردون والمخزون:</b> مقارنة أسعار 19+ مورد والبحث وتعديل الأسعار والمخزون',
+      '📊 <b>المحاسبة والإعلانات:</b> تقارير الأرباح، أداء الموظفين، وحملات فيسبوك',
+      '👥 <b>الموظفون وسعر الصرف:</b> إضافة موظفين وصلاحياتهم وتحديث سعر الصرف',
+      '',
+      '⚙️ <b>الأوامر السريعة:</b> <code>/usage</code> الاستهلاك · <code>/voice</code> الصوت/النص · <code>/reset</code> جلسة جديدة'
+    ].join('\n')
   };
 }
 
@@ -452,7 +471,7 @@ export function detectLanguageFromText(text: string): 'ar' | 'fr' | 'en' {
 }
 
 function formatReplyForTelegram(text: string): string {
-  return text.replace(/\[([^\]]+)\]\((\/[^)]+)\)/g, '$1 ($2)').trim();
+  return formatTelegramHtml(text);
 }
 
 function enqueueChatTurn<T>(chatId: number, botKey: string, fn: () => Promise<T>): Promise<T> {
@@ -502,18 +521,40 @@ async function sendTelegramText(
   replyMarkup?: Record<string, unknown>,
   tokenOverride?: string
 ): Promise<number | undefined> {
-  const trimmed = text.slice(0, 4000);
-  const res = await callTelegramApi<{ message_id?: number }>(
-    'sendMessage',
-    {
-      chat_id: chatId,
-      text: trimmed,
-      ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
-      ...(replyMarkup ? { reply_markup: replyMarkup } : {})
-    },
-    tokenOverride
-  );
-  return res?.message_id;
+  const formatted = formatTelegramHtml(text).slice(0, 4000);
+  try {
+    const res = await callTelegramApi<{ message_id?: number }>(
+      'sendMessage',
+      {
+        chat_id: chatId,
+        text: formatted,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+      },
+      tokenOverride
+    );
+    return res?.message_id;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/parse entities|can't find end|byte offset|tag/i.test(msg)) {
+      const plain = stripTelegramHtml(text).slice(0, 4000);
+      const res = await callTelegramApi<{ message_id?: number }>(
+        'sendMessage',
+        {
+          chat_id: chatId,
+          text: plain,
+          disable_web_page_preview: true,
+          ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+        },
+        tokenOverride
+      );
+      return res?.message_id;
+    }
+    throw err;
+  }
 }
 
 async function sendTelegramPhotoPreview(
@@ -525,6 +566,7 @@ async function sendTelegramPhotoPreview(
 ): Promise<void> {
   const valid = Array.from(new Set(imageUrls.filter((u) => /^https?:\/\//i.test(u)))).slice(0, 4);
   if (valid.length === 0) return;
+  const formattedCaption = caption ? formatTelegramHtml(caption).slice(0, 1000) : undefined;
   try {
     if (valid.length === 1) {
       await callTelegramApi(
@@ -532,7 +574,7 @@ async function sendTelegramPhotoPreview(
         {
           chat_id: chatId,
           photo: valid[0],
-          ...(caption ? { caption: caption.slice(0, 1000) } : {}),
+          ...(formattedCaption ? { caption: formattedCaption, parse_mode: 'HTML' } : {}),
           ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {})
         },
         tokenOverride
@@ -546,7 +588,7 @@ async function sendTelegramPhotoPreview(
         media: valid.map((url, idx) => ({
           type: 'photo',
           media: url,
-          ...(idx === 0 && caption ? { caption: caption.slice(0, 1000) } : {})
+          ...(idx === 0 && formattedCaption ? { caption: formattedCaption, parse_mode: 'HTML' } : {})
         })),
         ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {})
       },
@@ -1240,11 +1282,14 @@ async function executeAdminTurn(params: {
           );
         }
         for (const item of deliverableTexts) {
-          const fullText = item.title ? `${item.title}\n\n${item.text}` : item.text;
-          for (let offset = 0; offset < fullText.length; offset += 3900) {
+          const fullText = item.title
+            ? `📌 <b>${item.title}</b>\n━━━━━━━━━━━━━━\n${item.text}`
+            : item.text;
+          const chunks = splitTelegramHtmlSafely(fullText, 3800);
+          for (const chunk of chunks) {
             await sendTelegramText(
               params.chatId,
-              fullText.slice(offset, offset + 3900),
+              chunk,
               params.replyToMessageId,
               undefined,
               token
@@ -1294,7 +1339,7 @@ async function executeAdminTurn(params: {
           if (uniqueLinkLines.length > 0) {
             await sendTelegramText(
               params.chatId,
-              uniqueLinkLines.join('\n'),
+              formatTelegramLinkList(uniqueLinkLines),
               params.replyToMessageId,
               previewReplyMarkup,
               token
@@ -1315,7 +1360,7 @@ async function executeAdminTurn(params: {
           await sendDeliverablesHelper();
           const fallbackMsg =
             uniqueLinkLines.length > 0
-              ? `${telegramText}\n\n${uniqueLinkLines.join('\n')}`
+              ? `${telegramText}\n\n${formatTelegramLinkList(uniqueLinkLines)}`
               : telegramText;
           await sendTelegramText(params.chatId, fallbackMsg, params.replyToMessageId, previewReplyMarkup, token);
           if (requestedUsageTab) {
@@ -1333,7 +1378,7 @@ async function executeAdminTurn(params: {
         await sendDeliverablesHelper();
         const msg =
           uniqueLinkLines.length > 0
-            ? `${telegramText}\n\n${uniqueLinkLines.join('\n')}`
+            ? `${telegramText}\n\n${formatTelegramLinkList(uniqueLinkLines)}`
             : telegramText;
         await sendTelegramText(
           params.chatId,
@@ -1459,7 +1504,9 @@ export async function handleTelegramUpdate(
           {
             chat_id: chatId,
             message_id: cq.message.message_id,
-            text: report.slice(0, 4000),
+            text: formatTelegramHtml(report).slice(0, 4000),
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
             reply_markup: getUsageInlineKeyboard()
           },
           token
@@ -1532,8 +1579,24 @@ export async function handleTelegramUpdate(
     const startMsg =
       profile.welcomeText ||
       (profile.agentMode === 'publisher_only'
-        ? `أهلاً البوس أمين، وش راك؟\nأنا وكيلة النشر الخاصة بمشروع ${profile.workspaceLabel || 'abride'} فقط (مجموعات فيسبوك، تيك توك، إنستغرام، والتعليقات التلقائية). أرسل لي صورك أو فيديوهاتك أو أوامرك بالصوت أو النص وسأنفذها فوراً (/usage لتحليل الاستهلاك، /voice للتبديل، /reset لجلسة جديدة).`
-        : 'أهلاً البوس أمين، وش راك؟\nأنا مساعدتك في إدارة منصة GHAEXPLORE والنشر. أسمع صوتك بالدارجة أو العربية أو الفرنسية وأنفذ طلباتك بالصوت (/usage لتحليل الاستهلاك، /voice للتبديل، /reset لجلسة جديدة).');
+        ? [
+            `📣 <b>وكيل النشر المستقل — ${profile.workspaceLabel || 'abride'}</b>`,
+            '━━━━━━━━━━━━━━',
+            'أهلاً <b>البوس أمين</b>، وش راك؟',
+            `مخصص حصرياً لمشروع <b>${profile.workspaceLabel || 'abride'}</b> فقط:`,
+            '▫️ النشر في مجموعات فيسبوك والتعليقات التلقائية',
+            '▫️ نشر الريلز والمنشورات على تيك توك وإنستغرام وفيسبوك',
+            '▫️ التحكم الكامل في متصفح المشروع وتحليلات الصفحات',
+            '',
+            '<blockquote>أرسل صورك أو فيديوهاتك أو أوامرك بالصوت أو النص · الأوامر: <code>/usage</code> · <code>/voice</code> · <code>/reset</code></blockquote>'
+          ].join('\n')
+        : [
+            '🌴 <b>مساعدة GHAEXPLORE والنشر — أمينة</b>',
+            '━━━━━━━━━━━━━━',
+            'أهلاً <b>البوس أمين</b>، وش راك؟',
+            'أسمع صوتك بالدارجة أو العربية أو الفرنسية وأنفذ طلباتك بالصوت والنص.',
+            '<blockquote>الأوامر السريعة: <code>/usage</code> · <code>/voice</code> · <code>/reset</code></blockquote>'
+          ].join('\n'));
     await sendTelegramText(
       chatId,
       startMsg,
@@ -2080,12 +2143,15 @@ export async function handleProactivePublisherCallback(
     const replyMarkup = firstHttps
       ? { inline_keyboard: [[{ text: 'معاينة رابط الدليل', url: firstHttps }]] }
       : undefined;
-    const textLines = proofLinks.map((u) => `رابط الدليل: ${u}`).join('\n');
+    const textLines = formatTelegramLinkList(
+      proofLinks.map((u) => `رابط الدليل: ${u}`),
+      `إثبات إتمام المهمة (${wsLabel})`
+    );
     await sendTelegramText(targetChatId, textLines, undefined, replyMarkup, token);
   } else if (failures.length > 0 && !session.voiceOnly) {
     await sendTelegramText(
       targetChatId,
-      `تفاصيل: ${failures.join(' | ')}`,
+      `<blockquote>⚠️ <b>تفاصيل:</b> ${failures.join(' · ')}</blockquote>`,
       undefined,
       undefined,
       token

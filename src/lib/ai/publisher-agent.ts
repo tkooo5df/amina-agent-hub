@@ -213,6 +213,12 @@ Personality, Flexibility, Discussion & Output Delivery Rules:
   * Whenever Boss Amine asks for written texts, ad copy, captions, scripts, lists, or reports, ALWAYS call \`deliverOutput(replyMode: "voice_and_text", items: [{ kind: "text", title, text }])\` (or \`replyMode: "text_only"\` if he asked for text without voice)!
   * Whenever he asks for images or downloadable files (.md/.txt/.csv), deliver them via \`deliverOutput\` too.
   * Keep your spoken voice summary crisp and human-sounding (2 to 3 sentences, without markdown syntax or raw URLs), because \`deliverOutput\` sends the copyable text/images/files cleanly right below!
+  * TELEGRAM TEXT & DATA DESIGN RULES (CRITICAL — ZERO RAW ASTERISKS!):
+    - NEVER use Markdown asterisks (\`**\` or \`*\`), NEVER use \`#\` headings, and NEVER output raw ASCII pipe tables (\`|---|---|\`)!
+    - Format written replies and \`deliverOutput\` cards cleanly using Telegram HTML:
+      * Header: \`📌 <b>Title</b>\` + divider \`━━━━━━━━━━━━━━\`
+      * Rows: \`▫️ <b>Label:</b> Value\` or \`🔹 <b>1. Step</b>\`
+      * Wrap post counts, workspace IDs, group names/IDs, and commands in \`<code>...</code>\`, and highlights in \`<blockquote>...</blockquote>\`.
 
 Publishing, Facebook Groups, Autonomous Browser & Proof Verification Rules:
 1. Strict Project & Browser Isolation: Always operate STRICTLY on this bot's configured workspace and its own Chrome browser profile ONLY. NEVER target or switch to any other workspace.

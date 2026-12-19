@@ -63,8 +63,16 @@ export async function POST(req: Request) {
         workspaceLabel: cfg.workspaceLabel || 'GHEXPLORE',
         strictWorkspace: true,
         cloudinaryFolder: 'ghaexplore/telegram',
-        welcomeText:
-          'أهلاً البوس أمين، وش راك؟\nأنا وكيلة GHEXPLORE المخصصة (@GHEXPLOREAGENT_BOT)، مرتبطة مباشرة بموقع السياحة GHAEXPLORE (https://ghaexplore.vercel.app) ومساحة عمل النشر GHEXPLORE فقط (مجموعات فيسبوك، تيك توك، إنستغرام، لينكدإن، والحجوزات والعروض السياحية). أرسل لي صورك أو فيديوهاتك أو أوامرك بالصوت أو النص وسأنفذها فوراً (/usage لتحليل الاستهلاك، /voice للتبديل، /reset لجلسة جديدة).'
+        welcomeText: [
+          '🌴 <b>وكيل GHEXPLORE المخصص</b>',
+          '━━━━━━━━━━━━━━',
+          'أهلاً البوس أمين، وش راك؟',
+          'أنا وكيلة <b>GHEXPLORE</b> المخصصة، مربوطة مباشرة بـ:',
+          '▫️ <b>موقع السياحة:</b> <code>ghaexplore.vercel.app</code> (العروض، الإقامات، الحجوزات، الشركاء)',
+          '▫️ <b>مساحة النشر:</b> <code>GHEXPLORE</code> (مجموعات فيسبوك، تيك توك، إنستغرام، لينكدإن)',
+          '',
+          '<blockquote>أرسل صورك أو فيديوهاتك أو أوامرك بالصوت أو النص وسأنفذها فوراً · الأوامر: <code>/usage</code> · <code>/voice</code> · <code>/reset</code></blockquote>'
+        ].join('\n')
       });
     } catch (err) {
       console.error(
