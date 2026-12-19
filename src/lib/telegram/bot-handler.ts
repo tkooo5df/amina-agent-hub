@@ -40,6 +40,19 @@ import {
   splitTelegramHtmlSafely,
   stripTelegramHtml
 } from '@/lib/telegram/format-telegram';
+import {
+  searchContidigitalSuppliers,
+  listContidigitalProducts
+} from '@/lib/contidigital/contidigital-client';
+import {
+  buildContidigitalProductCard,
+  buildContidigitalSupplierCard,
+  type ContidigitalProductListOutput,
+  type ContidigitalSupplierSearchOutput,
+  type ProductCardMode,
+  type StructuredTelegramCard,
+  type SupplierCardTab
+} from '@/lib/telegram/contidigital-cards';
 
 export interface TelegramVoiceFile {
   file_id: string;
@@ -1020,6 +1033,7 @@ async function executeAdminTurn(params: {
       const resultPhotoUrls: string[] = [];
       const deliverableTexts: Array<{ title?: string; text: string }> = [];
       const deliverableDocs: Array<{ filename: string; text: string; title?: string }> = [];
+      const structuredCardsMap = new Map<string, StructuredTelegramCard>();
       let deliverableReplyMode: 'auto' | 'voice_and_text' | 'text_only' | 'voice_only' = 'auto';
       let requestedUsageTab: UsageTab | null = null;
 
@@ -1133,6 +1147,37 @@ async function executeAdminTurn(params: {
             if (typeof output.adminProofsUrl === 'string' && /^https:\/\//i.test(output.adminProofsUrl)) {
               previewLinkLines.push(`إدارة الإثباتات: ${output.adminProofsUrl}`);
             }
+          } else if (tr.toolName === 'contiSearchAndCompareSuppliers') {
+            const toolInput = (tr as { input?: Record<string, unknown> }).input;
+            const query =
+              typeof output.query === 'string'
+                ? output.query
+                : typeof toolInput?.query === 'string'
+                  ? toolInput.query
+                  : '';
+            structuredCardsMap.set(
+              `sup:${query.toLowerCase()}`,
+              buildContidigitalSupplierCard(
+                output as unknown as ContidigitalSupplierSearchOutput,
+                'best',
+                query
+              )
+            );
+          } else if (
+            tr.toolName === 'contiManageProductsAndStock' &&
+            Array.isArray(output.products)
+          ) {
+            const toolInput = (tr as { input?: Record<string, unknown> }).input;
+            const query = typeof toolInput?.query === 'string' ? toolInput.query : '';
+            const mode: ProductCardMode = toolInput?.lowStockOnly === true ? 'low' : 'all';
+            structuredCardsMap.set(
+              `prod:${mode}:${query.toLowerCase()}`,
+              buildContidigitalProductCard(
+                output as unknown as ContidigitalProductListOutput,
+                mode,
+                query
+              )
+            );
           } else if (
             tr.toolName === 'publishToFacebookGroups' ||
             tr.toolName === 'publishToSocialMedia' ||
@@ -1262,6 +1307,19 @@ async function executeAdminTurn(params: {
         flushAiUsageToDb()
       ]);
 
+      const structuredCards = Array.from(structuredCardsMap.values());
+      const sendStructuredCardsHelper = async () => {
+        for (const card of structuredCards) {
+          await sendTelegramText(
+            params.chatId,
+            card.text,
+            params.replyToMessageId,
+            card.replyMarkup as unknown as Record<string, unknown>,
+            token
+          );
+        }
+      };
+
       const wantsVoice =
         deliverableReplyMode === 'text_only'
           ? false
@@ -1336,6 +1394,7 @@ async function executeAdminTurn(params: {
           if (rawReply.length > 420 && deliverableTexts.length === 0) {
             await sendTelegramText(params.chatId, telegramText, params.replyToMessageId, undefined, token);
           }
+          await sendStructuredCardsHelper();
           if (uniqueLinkLines.length > 0) {
             await sendTelegramText(
               params.chatId,
@@ -1363,6 +1422,7 @@ async function executeAdminTurn(params: {
               ? `${telegramText}\n\n${formatTelegramLinkList(uniqueLinkLines)}`
               : telegramText;
           await sendTelegramText(params.chatId, fallbackMsg, params.replyToMessageId, previewReplyMarkup, token);
+          await sendStructuredCardsHelper();
           if (requestedUsageTab) {
             const report = await buildUsageReportText(requestedUsageTab);
             await sendTelegramText(
@@ -1387,6 +1447,7 @@ async function executeAdminTurn(params: {
           requestedUsageTab ? getUsageInlineKeyboard() : previewReplyMarkup,
           token
         );
+        await sendStructuredCardsHelper();
         console.log(`[telegram:${botKey}] tx chat=${params.chatId} mode=textOnly`);
       }
 
@@ -1521,6 +1582,102 @@ export async function handleTelegramUpdate(
       }
       await flushAiUsageToDb();
       return { handled: true, reason: `usage_tab:${tab}` };
+    }
+
+    if (data.startsWith('cd_sup:') || data.startsWith('cd_prod:')) {
+      const parts = data.split(':');
+      const kind = parts[0];
+      const subMode = parts[1] || '';
+      const query = parts.slice(2).join(':').trim();
+
+      const updateCardMessage = async (card: StructuredTelegramCard) => {
+        const replyMarkup = card.replyMarkup as unknown as Record<string, unknown>;
+        if (cq.message?.message_id) {
+          await callTelegramApi(
+            'editMessageText',
+            {
+              chat_id: chatId,
+              message_id: cq.message.message_id,
+              text: formatTelegramHtml(card.text).slice(0, 4000),
+              parse_mode: 'HTML',
+              disable_web_page_preview: true,
+              reply_markup: replyMarkup
+            },
+            token
+          ).catch(async (err) => {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            if (!/message is not modified/i.test(errMsg)) {
+              await sendTelegramText(chatId, card.text, undefined, replyMarkup, token);
+            }
+          });
+        } else {
+          await sendTelegramText(chatId, card.text, undefined, replyMarkup, token);
+        }
+      };
+
+      if (kind === 'cd_sup') {
+        const validTabs: SupplierCardTab[] = ['best', 'local', 'all', 'bal'];
+        const tab: SupplierCardTab = validTabs.includes(subMode as SupplierCardTab)
+          ? (subMode as SupplierCardTab)
+          : 'best';
+
+        await callTelegramApi(
+          'answerCallbackQuery',
+          { callback_query_id: cq.id, text: 'جارِ تحديث بيانات الموردين...' },
+          token
+        ).catch(() => {});
+
+        const res = await searchContidigitalSuppliers(query);
+        if (!res.ok) {
+          await sendTelegramText(
+            chatId,
+            `⚠️ تعذر تحديث بيانات الموردين: ${res.error || 'خطأ غير معروف'}`,
+            undefined,
+            undefined,
+            token
+          );
+          return { handled: true, reason: 'cd_sup_error' };
+        }
+
+        const card = buildContidigitalSupplierCard(
+          res as unknown as ContidigitalSupplierSearchOutput,
+          tab,
+          query
+        );
+        await updateCardMessage(card);
+        return { handled: true, reason: `cd_sup:${tab}` };
+      }
+
+      const mode: ProductCardMode = subMode === 'low' ? 'low' : 'all';
+      await callTelegramApi(
+        'answerCallbackQuery',
+        { callback_query_id: cq.id, text: 'جارِ تحديث منتجات المتجر...' },
+        token
+      ).catch(() => {});
+
+      const res = await listContidigitalProducts({
+        query: query || undefined,
+        lowStockOnly: mode === 'low',
+        limit: 25
+      });
+      if (!res.ok) {
+        await sendTelegramText(
+          chatId,
+          `⚠️ تعذر تحديث المنتجات: ${res.error || 'خطأ غير معروف'}`,
+          undefined,
+          undefined,
+          token
+        );
+        return { handled: true, reason: 'cd_prod_error' };
+      }
+
+      const card = buildContidigitalProductCard(
+        res as unknown as ContidigitalProductListOutput,
+        mode,
+        query
+      );
+      await updateCardMessage(card);
+      return { handled: true, reason: `cd_prod:${mode}` };
     }
 
     await callTelegramApi('answerCallbackQuery', { callback_query_id: cq.id }, token).catch(() => {});
