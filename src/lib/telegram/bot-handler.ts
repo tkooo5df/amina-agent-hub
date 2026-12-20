@@ -41,12 +41,16 @@ import {
   stripTelegramHtml
 } from '@/lib/telegram/format-telegram';
 import {
-  searchContidigitalSuppliers,
-  listContidigitalProducts
+  getContidigitalConfig,
+  listContidigitalProducts,
+  mutateContidigitalOrder,
+  readContidigitalChat,
+  searchContidigitalSuppliers
 } from '@/lib/contidigital/contidigital-client';
 import {
   buildContidigitalProductCard,
   buildContidigitalSupplierCard,
+  escapeTelegramCardHtml,
   type ContidigitalProductListOutput,
   type ContidigitalSupplierSearchOutput,
   type ProductCardMode,
@@ -1678,6 +1682,153 @@ export async function handleTelegramUpdate(
       );
       await updateCardMessage(card);
       return { handled: true, reason: `cd_prod:${mode}` };
+    }
+
+    if (
+      data.startsWith('approve:') ||
+      data.startsWith('reject:') ||
+      data.startsWith('deliver:')
+    ) {
+      const colonIdx = data.indexOf(':');
+      const verb = data.slice(0, colonIdx);
+      const targetId = data.slice(colonIdx + 1).trim();
+
+      const action =
+        verb === 'approve'
+          ? 'approve_payment'
+          : verb === 'reject'
+            ? 'reject_payment'
+            : 'auto_deliver';
+
+      await callTelegramApi(
+        'answerCallbackQuery',
+        {
+          callback_query_id: cq.id,
+          text:
+            action === 'approve_payment'
+              ? 'جارِ قبول الدفع...'
+              : action === 'reject_payment'
+                ? 'جارِ رفض الدفع...'
+                : 'جارِ تنفيذ التسليم التلقائي...'
+        },
+        token
+      ).catch(() => {});
+
+      const res = (await mutateContidigitalOrder({
+        action,
+        orderIdOrNumber: targetId
+      })) as { ok?: boolean; error?: string; orderNumber?: string; message?: string };
+
+      const siteUrl = (getContidigitalConfig().siteUrl || 'https://www.contidigital.online').replace(/\/+$/, '');
+      if (!res?.ok) {
+        await sendTelegramText(
+          chatId,
+          `⚠️ تعذر تنفيذ الإجراء على <code>${escapeTelegramCardHtml(targetId)}</code>:\n${escapeTelegramCardHtml(res?.error || res?.message || 'خطأ غير معروف')}`,
+          undefined,
+          { inline_keyboard: [[{ text: '🌐 فتح الطلب بالموقع', url: `${siteUrl}/idara/orders` }]] },
+          token
+        );
+        return { handled: true, reason: `order_cb_error:${verb}` };
+      }
+
+      const label =
+        action === 'approve_payment'
+          ? '✅ <b>تم قبول الدفع بنجاح</b>'
+          : action === 'reject_payment'
+            ? '❌ <b>تم رفض إثبات الدفع</b>'
+            : '📦 <b>تمت محاولة/تنفيذ التسليم التلقائي</b>';
+      const detail = res.message ? `\n<blockquote>${escapeTelegramCardHtml(res.message)}</blockquote>` : '';
+
+      await sendTelegramText(
+        chatId,
+        `${label}\n🆔 الطلب: <code>${escapeTelegramCardHtml(res.orderNumber || targetId)}</code>${detail}`,
+        undefined,
+        { inline_keyboard: [[{ text: '🌐 فتح المحادثات', url: `${siteUrl}/idara/chats` }]] },
+        token
+      );
+      return { handled: true, reason: `order_cb:${verb}` };
+    }
+
+    if (data.startsWith('cd_chat:')) {
+      const parts = data.split(':');
+      const sub = parts[1] || 'read';
+      const orderId = parts.slice(2).join(':').trim();
+
+      await callTelegramApi(
+        'answerCallbackQuery',
+        { callback_query_id: cq.id, text: 'جارِ جلب تفاصيل المحادثة...' },
+        token
+      ).catch(() => {});
+
+      const res = (await readContidigitalChat(orderId)) as {
+        ok?: boolean;
+        error?: string;
+        order?: {
+          orderNumber?: string;
+          product?: string;
+          offer?: string;
+          customerName?: string;
+          customerPhone?: string;
+          totalDzd?: number;
+          status?: string;
+          paymentStatus?: string;
+          deliveredPayload?: string | null;
+        };
+        messages?: Array<{ sender?: string; body?: string; createdAt?: string }>;
+      };
+
+      if (!res?.ok || !res.order) {
+        await sendTelegramText(
+          chatId,
+          `⚠️ تعذر قراءة المحادثة: ${escapeTelegramCardHtml(res?.error || 'الطلب غير موجود')}`,
+          undefined,
+          undefined,
+          token
+        );
+        return { handled: true, reason: 'cd_chat_error' };
+      }
+
+      const o = res.order;
+      const siteUrl = (getContidigitalConfig().siteUrl || 'https://www.contidigital.online').replace(/\/+$/, '');
+      const msgs = Array.isArray(res.messages) ? res.messages.slice(-8) : [];
+      const historyLines = msgs.map((m) => {
+        const isStaff = m.sender === 'admin' || m.sender === 'admin_internal_note';
+        const who = isStaff ? '🛡️ <b>الإدارة</b>' : '👤 <b>الزبون</b>';
+        return `${who}: ${escapeTelegramCardHtml((m.body || '').slice(0, 260))}`;
+      });
+
+      const header = [
+        sub === 'order' ? '📦 <b>تفاصيل الطلب</b>' : '💬 <b>محادثة الطلب الكاملة</b>',
+        '━━━━━━━━━━━━━━',
+        `🆔 <b>الطلب:</b> <code>${escapeTelegramCardHtml(o.orderNumber || orderId)}</code>`,
+        `📦 <b>المنتج:</b> ${escapeTelegramCardHtml(o.product || '—')} (${escapeTelegramCardHtml(o.offer || '')})`,
+        `👤 <b>الزبون:</b> ${escapeTelegramCardHtml(o.customerName || 'زبون')}${o.customerPhone ? ` · <code>${escapeTelegramCardHtml(o.customerPhone)}</code>` : ''}`,
+        `💰 <b>المبلغ:</b> <code>${Number(o.totalDzd ?? 0).toLocaleString()} DA</code> · الحالة: <code>${escapeTelegramCardHtml(o.status || '')}</code> / <code>${escapeTelegramCardHtml(o.paymentStatus || '')}</code>`,
+      ].join('\n');
+
+      const lastCustomerMsg =
+        [...msgs].reverse().find((m) => m.sender !== 'admin' && m.sender !== 'admin_internal_note')?.body || '';
+      const bodyBlock =
+        sub === 'ai'
+          ? `${lastCustomerMsg ? `\n\n👤 <b>آخر رسالة للزبون:</b>\n<blockquote>${escapeTelegramCardHtml(lastCustomerMsg.slice(0, 300))}</blockquote>` : ''}\n\n🤖 <b>للرد عبر أمينة اكتب أو انقر للنسخ:</b>\n<code>رد على ${escapeTelegramCardHtml(o.orderNumber || orderId)} وقل له: </code>`
+          : `\n\n<blockquote>${historyLines.length > 0 ? historyLines.join('\n\n') : 'لا توجد رسائل بعد.'}</blockquote>\n\n<i>للرد على الزبون اكتب:</i> <code>رد على ${escapeTelegramCardHtml(o.orderNumber || orderId)} ...</code>`;
+
+      await sendTelegramText(
+        chatId,
+        `${header}${bodyBlock}`,
+        undefined,
+        {
+          inline_keyboard: [
+            [
+              { text: '📦 تسليم تلقائي', callback_data: `deliver:${orderId}` },
+              { text: '🔄 تحديث المحادثة', callback_data: `cd_chat:read:${orderId}` }
+            ],
+            [{ text: '🌐 فتح بالموقع', url: `${siteUrl}/idara/chats` }]
+          ]
+        },
+        token
+      );
+      return { handled: true, reason: `cd_chat:${sub}` };
     }
 
     await callTelegramApi('answerCallbackQuery', { callback_query_id: cq.id }, token).catch(() => {});
