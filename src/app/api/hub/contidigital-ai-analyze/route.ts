@@ -4,7 +4,7 @@ import { generateText } from 'ai';
 import { z } from 'zod';
 import { requireHubAuth } from '@/lib/auth/hub-auth';
 import { timingSafeEqualStr } from '@/lib/security/crypto';
-import { generateAndUploadAiImages } from '@/lib/ai/image-tools';
+import { generateGeminiProductThumbnailOnly } from '@/lib/ai/image-tools';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
 
 export const maxDuration = 60;
@@ -113,6 +113,31 @@ const DiscoverFamiliesResponseSchema = z.object({
   )
 });
 
+const OrganizeCatalogResponseSchema = z.object({
+  merges: z
+    .array(
+      z.object({
+        canonicalName: z.string().min(2),
+        canonicalFamily: z.string().min(2),
+        canonicalSlug: z.string().min(2),
+        categorySlug: z.enum(['streaming', 'ai-software', 'education-utilities', 'iptv']).optional(),
+        productIds: z.array(z.string().min(10)).min(2)
+      })
+    )
+    .default([]),
+  renames: z
+    .array(
+      z.object({
+        productId: z.string().min(10),
+        cleanName: z.string().min(2),
+        cleanFamily: z.string().min(2),
+        cleanSlug: z.string().min(2),
+        categorySlug: z.enum(['streaming', 'ai-software', 'education-utilities', 'iptv']).optional()
+      })
+    )
+    .default([])
+});
+
 export async function POST(req: Request) {
   if (!(await isAuthorizedRequest(req))) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
@@ -193,10 +218,27 @@ Return JSON: {"families": [{"family": "Clean Brand Name", "categorySlug": "strea
       return NextResponse.json({ ok: true, usedAi: true, model, ...data });
     }
 
+    if (mode === 'organize_catalog') {
+      const productsList = Array.isArray(body.products) ? body.products.slice(0, 250) : [];
+      if (productsList.length === 0) {
+        return NextResponse.json({ ok: true, usedAi: true, merges: [], renames: [] });
+      }
+      const prompt = `You are the Senior Store Catalog Architect for CONTIDIGITAL (digital subscriptions & software store).
+Analyze the entire store product catalog below and fix TWO problems:
+1. "merges": Find groups of 2+ product rows that represent the SAME brand/family despite messy or slightly different names (for example: "Love Pdf" + "iLovePDF" -> "iLovePDF"; "Muse Ai" + "Buff Muse" + "MUSE.AI BILLION" -> "Muse AI"; "ChatGPT" + "ChatGPT GOOGLEMAIL" -> "ChatGPT"; "Adobe CC" + "Adobe Creative Cloud"; "Canva" + "Canva Pro"; "Grok" + "SuperGrok"). Include EVERY exact product id in "productIds". NEVER merge genuinely distinct brands!
+2. "renames": For any remaining single product whose name/family/slug has ugly noise (all-caps spam, durations like "PureVPN 7-Day", suffixes like "SNAPCHAT PLUS GIFT PRIVATE", "SCRIBD", "ZOOM", "FW", "-2" duplicate slugs, or wrong category), return clean canonical naming ("PureVPN", "Snapchat+", "Scribd", "Zoom") and clean categorySlug.
+Catalog: ${JSON.stringify(productsList)}
+Return JSON: {"merges": [...], "renames": [...]}`;
+
+      const { data, model } = await runGeminiJson(prompt, OrganizeCatalogResponseSchema);
+      return NextResponse.json({ ok: true, usedAi: true, model, ...data });
+    }
+
     if (mode === 'generate_thumbnail') {
       const productName = String(body.productName || body.family || '').trim();
       const brand = String(body.brand || productName).trim();
       const customPrompt = String(body.prompt || '').trim();
+      const apiKeyOverride = typeof body.apiKeyOverride === 'string' ? body.apiKeyOverride.trim() : undefined;
       if (!productName && !customPrompt) {
         return NextResponse.json({ ok: false, error: 'productName or prompt required' }, { status: 400 });
       }
@@ -204,25 +246,32 @@ Return JSON: {"families": [{"family": "Clean Brand Name", "categorySlug": "strea
         customPrompt ||
         `Create a premium horizontal 16:9 ecommerce thumbnail for a digital subscription product "${productName}" (brand: "${brand}"). Luxurious physical rounded-square collectible object on dark obsidian studio backdrop with the authentic official pictorial brand icon centered inside translucent tinted glass and brushed stone/resin depth. NO typography or brand text inside the square.`;
 
-      const imgRes = await generateAndUploadAiImages({
+      const imgRes = await generateGeminiProductThumbnailOnly({
+        productName: productName || brand,
+        brand: brand || productName,
         prompt,
-        count: 1,
-        aspectRatio: '16:9',
+        apiKeyOverride,
         folder: 'contidigital/ai-images'
       });
 
-      if (!imgRes.ok || !imgRes.images[0]?.url) {
+      if (!imgRes.ok || !imgRes.url) {
+        const status = imgRes.reason === 'quota_exceeded' || imgRes.reason === 'billing_required' ? 402 : 500;
         return NextResponse.json(
-          { ok: false, error: imgRes.error || 'Thumbnail generation failed' },
-          { status: 500 }
+          {
+            ok: false,
+            source: 'gemini_ai',
+            reason: imgRes.reason || 'generation_failed',
+            error: imgRes.error || 'Gemini image generation failed'
+          },
+          { status }
         );
       }
 
       return NextResponse.json({
         ok: true,
-        url: imgRes.images[0].url,
-        source: imgRes.images[0].source,
-        modelUsed: imgRes.images[0].providerModel || imgRes.providerUsed || 'amina-image'
+        url: imgRes.url,
+        source: 'gemini_ai',
+        modelUsed: imgRes.modelUsed || 'gemini-image'
       });
     }
 

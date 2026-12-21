@@ -695,7 +695,7 @@ export function createContidigitalToolSet(getCtx: () => ContidigitalToolContext)
         'Manage CONTIDIGITAL AI Product Manager: check auto-sync status/schedule (every 5h), compare supplier prices for a family (e.g. Netflix, ChatGPT, Gemini), run automatic price/stock sync (+40% profit margin, cheapest supplier binding, auto-discover & auto-create missing supplier families matching filter, explicit warranty duration, AR/FR/EN descriptions, Private/Shared/Family account types & durations, and AI product image guessing via the official prompt), or update settings.',
       inputSchema: z.object({
         action: z
-          .enum(['status', 'preview_family', 'run', 'update_config', 'generate_image'])
+          .enum(['status', 'preview_family', 'run', 'update_config', 'generate_image', 'organize_store'])
           .default('status'),
         family: z.string().optional().describe('Optional target family name like Netflix, ChatGPT, Gemini, Canva Pro'),
         dryRun: z.boolean().optional().default(false),
@@ -714,7 +714,7 @@ export function createContidigitalToolSet(getCtx: () => ContidigitalToolContext)
             autoCreateMissingProducts: z.boolean().optional(),
             discoverNewSupplierFamilies: z.boolean().optional(),
             newProductMinPriceUsd: z.number().min(0).max(1000).optional(),
-            maxNewProductsPerRun: z.number().min(1).max(50).optional(),
+            maxNewProductsPerRun: z.number().min(1).max(500).optional(),
             newProductExcludeKeywords: z.array(z.string()).optional(),
             autoWriteDescriptions: z.boolean().optional(),
             autoGenerateImages: z.boolean().optional(),

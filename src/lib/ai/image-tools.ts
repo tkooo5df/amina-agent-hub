@@ -24,13 +24,122 @@ const ASPECT_RATIO_DIMENSIONS: Record<ImageAspectRatio, { width: number; height:
 };
 
 const GEMINI_IMAGE_MODELS = [
-  'gemini-3.1-flash-image',
-  'gemini-3.1-flash-image-preview',
-  'gemini-3-pro-image',
   'gemini-3-pro-image-preview',
+  'gemini-3-pro-image',
+  'gemini-3.1-flash-image-preview',
+  'gemini-3.1-flash-image',
   'gemini-2.5-flash-image',
+  'nano-banana-pro-preview',
+  'gemini-nano-banana-3',
+  'gemini-nano-banana-2.1',
   'gemini-3.1-flash-lite-image'
 ] as const;
+
+const CONTIDIGITAL_BRAND_DOMAIN_MAP: Array<[string, string]> = [
+  ['netflix', 'netflix.com'],
+  ['chatgpt', 'openai.com'],
+  ['openai', 'openai.com'],
+  ['gemini', 'gemini.google.com'],
+  ['claude', 'claude.ai'],
+  ['perplexity', 'perplexity.ai'],
+  ['spotify', 'spotify.com'],
+  ['youtube', 'youtube.com'],
+  ['disney', 'disneyplus.com'],
+  ['hbo', 'max.com'],
+  ['prime', 'primevideo.com'],
+  ['canva', 'canva.com'],
+  ['capcut', 'capcut.com'],
+  ['adobe', 'adobe.com'],
+  ['microsoft', 'microsoft.com'],
+  ['office', 'office.com'],
+  ['cursor', 'cursor.com'],
+  ['replit', 'replit.com'],
+  ['lovable', 'lovable.dev'],
+  ['elevenlabs', 'elevenlabs.io'],
+  ['nordvpn', 'nordvpn.com'],
+  ['surfshark', 'surfshark.com'],
+  ['expressvpn', 'expressvpn.com'],
+  ['proton', 'protonvpn.com'],
+  ['norton', 'norton.com'],
+  ['avira', 'avira.com'],
+  ['hma', 'hidemyass.com'],
+  ['pia', 'privateinternetaccess.com'],
+  ['ipvanish', 'ipvanish.com'],
+  ['purevpn', 'purevpn.com'],
+  ['hotspot', 'hotspotshield.com'],
+  ['adguard', 'adguard.com'],
+  ['ilovepdf', 'ilovepdf.com'],
+  ['love pdf', 'ilovepdf.com'],
+  ['miro', 'miro.com'],
+  ['runway', 'runwayml.com'],
+  ['framer', 'framer.com'],
+  ['jetbrains', 'jetbrains.com'],
+  ['autodesk', 'autodesk.com'],
+  ['peacock', 'peacocktv.com'],
+  ['paramount', 'paramountplus.com'],
+  ['apple music', 'music.apple.com'],
+  ['headspace', 'headspace.com'],
+  ['coursera', 'coursera.org'],
+  ['udemy', 'udemy.com'],
+  ['edx', 'edx.org'],
+  ['scribd', 'scribd.com'],
+  ['picsart', 'picsart.com'],
+  ['higgsfield', 'higgsfield.ai'],
+  ['fish audio', 'fish.audio'],
+  ['deepgram', 'deepgram.com'],
+  ['muse', 'muse.ai'],
+  ['heygen', 'heygen.com'],
+  ['chess', 'chess.com'],
+  ['zoom', 'zoom.us'],
+  ['telegram', 'telegram.org'],
+  ['tiktok', 'tiktok.com'],
+  ['outlook', 'outlook.com'],
+  ['gmail', 'gmail.com'],
+  ['windows', 'microsoft.com'],
+  ['xbox', 'xbox.com'],
+  ['snapchat', 'snapchat.com'],
+  ['tradingview', 'tradingview.com'],
+  ['quillbot', 'quillbot.com'],
+  ['duolingo', 'duolingo.com'],
+  ['crunchyroll', 'crunchyroll.com'],
+  ['linkedin', 'linkedin.com'],
+  ['notion', 'notion.so'],
+  ['grammarly', 'grammarly.com'],
+  ['figma', 'figma.com'],
+  ['github', 'github.com'],
+  ['discord', 'discord.com'],
+  ['steam', 'steampowered.com'],
+  ['suno', 'suno.com'],
+  ['kling', 'klingai.com'],
+  ['gamma', 'gamma.app'],
+  ['deepseek', 'deepseek.com'],
+  ['grok', 'x.ai'],
+  ['envato', 'envato.com'],
+  ['midjourney', 'midjourney.com']
+];
+
+async function fetchBrandFaviconInlineData(
+  brand: string
+): Promise<{ mimeType: string; data: string } | null> {
+  const lower = brand.toLowerCase();
+  const match = CONTIDIGITAL_BRAND_DOMAIN_MAP.find(([k]) => lower.includes(k));
+  const candidateDomain = match?.[1] || `${lower.replace(/[^a-z0-9]/g, '')}.com`;
+  if (!candidateDomain || candidateDomain === '.com') return null;
+  try {
+    const res = await fetch(
+      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(candidateDomain)}&sz=256`,
+      { signal: AbortSignal.timeout(5000) }
+    );
+    if (!res.ok) return null;
+    const ct = (res.headers.get('content-type') || 'image/png').split(';')[0].trim();
+    if (!ct.startsWith('image/')) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength < 200) return null;
+    return { mimeType: ct, data: buf.toString('base64') };
+  } catch {
+    return null;
+  }
+}
 
 function getGeminiApiKey(): string | null {
   return process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || null;
@@ -477,6 +586,129 @@ export async function generateAndUploadAiImages(params: {
         : 'pollinations_ai';
 
   return { ok: true, images: uploaded, providerUsed };
+}
+
+/**
+ * Dedicated CONTIDIGITAL product thumbnail generator using Gemini Image models ONLY.
+ * Attaches the brand's official logo reference and NEVER falls back to Pollinations AI,
+ * ensuring product thumbnails never show off-brand or unrelated imagery.
+ */
+export async function generateGeminiProductThumbnailOnly(params: {
+  productName: string;
+  brand: string;
+  prompt: string;
+  apiKeyOverride?: string;
+  folder?: string;
+}): Promise<{
+  ok: boolean;
+  url?: string;
+  source: 'gemini_ai';
+  modelUsed?: string;
+  reason?: 'quota_exceeded' | 'billing_required' | 'missing_key' | 'generation_failed';
+  error?: string;
+}> {
+  const apiKey = (params.apiKeyOverride || getGeminiApiKey() || '').trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      source: 'gemini_ai',
+      reason: 'missing_key',
+      error: 'GEMINI_API_KEY missing on AMINA Agent Hub.'
+    };
+  }
+
+  const refLogo = await fetchBrandFaviconInlineData(params.brand || params.productName);
+  const parts: Array<Record<string, unknown>> = [{ text: params.prompt }];
+  if (refLogo) {
+    parts.push({ inlineData: { mimeType: refLogo.mimeType, data: refLogo.data } });
+  }
+
+  let sawQuota = false;
+  let sawBilling = false;
+  let lastError = 'All Gemini image models failed.';
+
+  for (const model of GEMINI_IMAGE_MODELS) {
+    const t0 = Date.now();
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          signal: AbortSignal.timeout(30000),
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: {
+              responseModalities: ['IMAGE', 'TEXT'],
+              imageConfig: { aspectRatio: '16:9' }
+            }
+          })
+        }
+      );
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        if (res.status === 429) sawQuota = true;
+        if (res.status === 402 || /prepayment|billing|credits/i.test(errText)) sawBilling = true;
+        lastError = `${model} HTTP ${res.status}: ${errText.slice(0, 160)}`;
+        recordAiUsage({
+          service: 'vision',
+          provider: 'gemini',
+          model,
+          status: res.status === 429 ? 'rate_limited' : 'error',
+          latencyMs: Date.now() - t0
+        });
+        continue;
+      }
+
+      const payload = (await res.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ inlineData?: { mimeType?: string; data?: string } }>;
+          };
+        }>;
+      };
+      const imagePart = payload.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+      if (!imagePart?.inlineData?.data) {
+        lastError = `${model} returned no image data`;
+        continue;
+      }
+
+      const buffer = Buffer.from(imagePart.inlineData.data, 'base64');
+      if (buffer.length < 1500) {
+        lastError = `${model} returned invalid tiny image`;
+        continue;
+      }
+
+      const cloud = await uploadBufferToCloudinary(
+        buffer,
+        params.folder?.trim() || 'contidigital/ai-images'
+      );
+      recordAiUsage({
+        service: 'vision',
+        provider: 'gemini',
+        model,
+        status: 'ok',
+        bytes: buffer.length,
+        latencyMs: Date.now() - t0
+      });
+      return {
+        ok: true,
+        url: cloud.url,
+        source: 'gemini_ai',
+        modelUsed: model
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return {
+    ok: false,
+    source: 'gemini_ai',
+    reason: sawBilling ? 'billing_required' : sawQuota ? 'quota_exceeded' : 'generation_failed',
+    error: `Gemini image generation failed (Pollinations disabled): ${lastError}`
+  };
 }
 
 /**

@@ -417,10 +417,6 @@ export function buildContidigitalSupplierCard(
       }
     }
   } else {
-    const g2gText = data.balances?.g2gConfigured
-      ? `✅ متصل (${Number(data.balances?.g2gServicesCount ?? 0)} خدمة)`
-      : '⚪ غير مفعّل';
-
     if (wallets.length > 0) {
       const funded = wallets
         .filter((w) => w.ok && (w.balanceUsd ?? 0) > 0)
@@ -444,13 +440,11 @@ export function buildContidigitalSupplierCard(
         blocks.push(`<blockquote>⚪ <b>محافظ متصلة برصيد $0 (${zeroOk.length}):</b>\n${names.join(' · ')}</blockquote>`);
       }
 
-      const extraLines = [`🔹 <b>G2G:</b> ${g2gText}`];
       if (errored.length > 0) {
-        extraLines.push(
-          `⚠️ <b>تعذر فحص (${errored.length}):</b> ${errored.map((w) => escapeTelegramCardHtml(w.botUsername || w.name)).join(' · ')}`,
+        blocks.push(
+          `<blockquote>⚠️ <b>تعذر فحص (${errored.length}):</b> ${errored.map((w) => escapeTelegramCardHtml(w.botUsername || w.name)).join(' · ')}</blockquote>`,
         );
       }
-      blocks.push(`<blockquote>${extraLines.join('\n')}</blockquote>`);
     } else {
       const aiverse = extractWalletBalance(data.balances?.aiverseHub);
       const prodSeller = extractWalletBalance(data.balances?.prodSeller);
@@ -458,8 +452,7 @@ export function buildContidigitalSupplierCard(
         [
           '<blockquote>💰 <b>أرصدة الموردين:</b>',
           `🔹 <b>AiverseHub:</b> <code>${aiverse}</code>`,
-          `🔹 <b>@ProdSellerBot:</b> <code>${prodSeller}</code>`,
-          `🔹 <b>G2G:</b> ${g2gText}</blockquote>`,
+          `🔹 <b>@ProdSellerBot:</b> <code>${prodSeller}</code></blockquote>`,
         ].join('\n'),
       );
     }
