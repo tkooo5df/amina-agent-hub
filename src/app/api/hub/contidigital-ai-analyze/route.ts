@@ -8,7 +8,7 @@ import { generateAndUploadAiImages } from '@/lib/ai/image-tools';
 
 export const maxDuration = 60;
 
-const MODELS = ['gemini-3.1-flash-lite-preview', 'gemini-3-flash-preview'];
+const MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'];
 
 async function isAuthorizedRequest(req: Request): Promise<boolean> {
   const auth = (req.headers.get('authorization') || '').trim();
@@ -58,6 +58,8 @@ async function runGeminiJson<T>(prompt: string, schema: z.ZodType<T>): Promise<{
         model: google(model),
         temperature: 0.15,
         maxOutputTokens: 4096,
+        maxRetries: 0,
+        abortSignal: AbortSignal.timeout(14000),
         prompt: `${prompt}\n\nIMPORTANT: Return ONLY valid raw JSON with no markdown fences and no extra commentary.`
       });
       const parsed = extractJsonObject(result.text);
