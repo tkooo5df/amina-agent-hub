@@ -1,0 +1,197 @@
+import { NextResponse } from 'next/server';
+import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { generateText } from 'ai';
+import { z } from 'zod';
+import { requireHubAuth } from '@/lib/auth/hub-auth';
+import { timingSafeEqualStr } from '@/lib/security/crypto';
+
+export const maxDuration = 60;
+
+const MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'];
+
+async function isAuthorizedRequest(req: Request): Promise<boolean> {
+  const auth = (req.headers.get('authorization') || '').trim();
+  const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  const validKeys = [
+    process.env.CONTIDIGITAL_AGENT_API_KEY,
+    process.env.AMINA_AGENT_API_KEY,
+    process.env.CRON_SECRET
+  ]
+    .map((k) => (k || '').trim())
+    .filter(Boolean);
+
+  if (token && validKeys.some((k) => timingSafeEqualStr(token, k))) {
+    return true;
+  }
+  try {
+    await requireHubAuth();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function extractJsonObject(raw: string): unknown {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  const slice = firstBrace >= 0 && lastBrace > firstBrace ? cleaned.slice(firstBrace, lastBrace + 1) : cleaned;
+  return JSON.parse(slice);
+}
+
+async function runGeminiJson<T>(prompt: string, schema: z.ZodType<T>): Promise<{ data: T; model: string }> {
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY missing on AMINA Agent Hub');
+  }
+  const google = createGoogleGenerativeAI({ apiKey });
+  let lastErr: unknown = null;
+
+  for (const model of MODELS) {
+    try {
+      const result = await generateText({
+        model: google(model),
+        temperature: 0.15,
+        maxOutputTokens: 4096,
+        prompt: `${prompt}\n\nIMPORTANT: Return ONLY valid raw JSON with no markdown fences and no extra commentary.`
+      });
+      const parsed = extractJsonObject(result.text);
+      const validated = schema.parse(parsed);
+      return { data: validated, model };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('All Gemini models failed');
+}
+
+const AnalyzeOffersResponseSchema = z.object({
+  decisions: z.array(
+    z.object({
+      idx: z.number().int(),
+      relevant: z.boolean(),
+      accessFormat: z.enum(['account', 'invite', 'link', 'key', 'upgrade', 'cookies']),
+      accountType: z.enum(['Private', 'Shared', 'Family']),
+      qualityTier: z.string().min(1),
+      durationDays: z.number().int().positive(),
+      durationAr: z.string().min(1),
+      durationFr: z.string().min(1),
+      durationEn: z.string().min(1),
+      warrantyAr: z.string().min(1),
+      warrantyFr: z.string().min(1),
+      warrantyEn: z.string().min(1),
+      keepForCustomer: z.boolean()
+    })
+  )
+});
+
+const DescriptionsResponseSchema = z.object({
+  ar: z.string().min(10),
+  fr: z.string().min(10),
+  en: z.string().min(10),
+  shortDescriptionAr: z.string().min(5),
+  seoTitle: z.string().min(5),
+  seoDescription: z.string().min(10),
+  tags: z.array(z.string()).min(1)
+});
+
+const DiscoverFamiliesResponseSchema = z.object({
+  families: z.array(
+    z.object({
+      family: z.string().min(2),
+      categorySlug: z.enum(['streaming', 'ai-software', 'education-utilities', 'iptv']),
+      keyword: z.string().min(2)
+    })
+  )
+});
+
+export async function POST(req: Request) {
+  if (!(await isAuthorizedRequest(req))) {
+    return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const body = (await req.json().catch(() => ({}))) as Record<string, any>;
+  const mode = String(body.mode || '');
+
+  try {
+    if (mode === 'analyze_offers') {
+      const family = String(body.family || '').trim();
+      const items = Array.isArray(body.items) ? body.items.slice(0, 60) : [];
+      if (!family || items.length === 0) {
+        return NextResponse.json({ ok: false, error: 'family and non-empty items required' }, { status: 400 });
+      }
+
+      const prompt = `You are a senior digital-products e-commerce analyst for CONTIDIGITAL (an Algerian & global digital subscriptions store).
+Analyze ALL supplier items below for product family "${family}". Understand what each listing REALLY is and differentiate them cleanly for buyers:
+
+Items:
+${JSON.stringify(items)}
+
+Return JSON: {"decisions": [...]} containing one object per item "idx":
+1. "relevant": false ONLY if this item is NOT actually "${family}" (e.g. wrong product like "ChatGPT Go" when family is "ChatGPT" unless appropriate, OTP phone rentals, guide/tutorial, unrelated add-on, SMM views/followers).
+2. "accessFormat": MUST accurately classify HOW the buyer receives it:
+   - "link" = activation link / promo link / redeem link ([LINK], link, promo, sheerid link)
+   - "invite" = email invitation / workspace invite / team seat on buyer's email (invite, own email, seat, family invite)
+   - "key" = license key / product key / code / voucher / serial ([KEY], cdk, code, voucher)
+   - "upgrade" = activation/upgrade directly on buyer's existing account
+   - "cookies" = browser cookies JSON/session file
+   - "account" = pre-made login account credentials (email:pass, slot, profile, reposada)
+3. "accountType": "Private" (dedicated/own/link/key/invite personal), "Shared" (1 profile/screen/shared slot/cookies), or "Family" (family plan/family invite).
+4. "qualityTier": Clean canonical tier name so identical tiers merge across suppliers! Examples: "4K UHD" (merge Ultra/4K/UHD), "Premium", "Plus", "Pro", "Team", "Business", "Standard", "Ultra". Keep it 1-2 words max.
+5. "durationDays": Canonical standard duration integer! Normalize 28-31 days / 1 month -> 30, 350-366 days / 12 months / 1 year -> 365, 90d / 3m -> 90, 180d / 6m -> 180, 7d / 1w -> 7, lifetime -> 3650.
+6. "durationAr", "durationFr", "durationEn": e.g. "شهر واحد" / "1 mois" / "1 month", "3 أشهر" / "3 mois" / "3 months", "سنة كاملة" / "1 an" / "1 year", "7 أيام" / "7 jours" / "7 days".
+7. "warrantyAr", "warrantyFr", "warrantyEn": Explicit warranty period! Parse explicit warranty if mentioned (e.g. "29 Day Warranty" -> "ضمان 29 يوم" / "Garantie 29 jours" / "29-day warranty"; "[NW]" / "No warranty" -> "بدون ضمان (فحص عند التسليم)" / "Sans garantie (vérification à la livraison)" / "No warranty (check upon delivery)"; "[FW]" / "full warranty" -> "ضمان كامل المدة (شهر واحد)" matching duration). If not stated, use "ضمان كامل المدة (<durationAr>)" unless it's cookies/trial where warranty should clearly reflect duration or verification.
+8. "keepForCustomer": IMPORTANT curation rule! The customer storefront must NOT show 15 messy/duplicate supplier variants!
+   - Set true ONLY for clean, reliable, commercially distinct offers a store customer should actually see (aim for the best 1–6 distinct variants per product: standard durations like 30d/90d/180d/365d, or 7d only if no 30d exists).
+   - Set false for: cookies when real accounts/links/invites exist for the same duration; odd/messy durations (e.g. 5d, 14d, 21d random) when standard 30d/90d exist; suspicious/no-warranty/cracked duplicates when warranted equivalents exist; redundant overlapping plans that would clutter the product page.`;
+
+      const { data, model } = await runGeminiJson(prompt, AnalyzeOffersResponseSchema);
+      return NextResponse.json({ ok: true, usedAi: true, model, ...data });
+    }
+
+    if (mode === 'generate_descriptions') {
+      const family = String(body.family || '').trim();
+      const productName = String(body.productName || family).trim();
+      const variants = Array.isArray(body.variants) ? body.variants.slice(0, 8) : [];
+
+      const prompt = `Write clean, persuasive e-commerce descriptions in THREE languages (Arabic, French, English) for digital product "${productName}" (family: "${family}") sold on CONTIDIGITAL (Algeria + worldwide).
+Curated customer offers: ${JSON.stringify(variants)}
+Rules:
+- Clearly state the activation/delivery format for the offers (e.g., جاهز حساب خاص/مشترك، رابط تفعيل، دعوة على إيميلك، مفتاح تفعيل، أو تفعيل على حسابك — and accurate FR/EN equivalents).
+- Explicitly state the EXACT WARRANTY duration (الضمان كم سيكون / Garantie / Warranty) in ALL THREE languages.
+- Mention durations, starting DZD price if provided, fast delivery, and payment methods (BaridiMob, Edahabia/CIB, CCP, Binance Pay / USDT).
+- Keep each language concise (4-6 crisp bullet lines, NO markdown tables, NO hashtags).
+Return JSON: {"ar": "...", "fr": "...", "en": "...", "shortDescriptionAr": "...", "seoTitle": "...", "seoDescription": "...", "tags": ["..."]}`;
+
+      const { data, model } = await runGeminiJson(prompt, DescriptionsResponseSchema);
+      return NextResponse.json({ ok: true, usedAi: true, model, ...data });
+    }
+
+    if (mode === 'discover_families') {
+      const sampleTitles = Array.isArray(body.sampleTitles) ? body.sampleTitles.slice(0, 100) : [];
+      if (sampleTitles.length === 0) {
+        return NextResponse.json({ ok: true, usedAi: true, families: [] });
+      }
+      const prompt = `You are categorizing supplier digital product titles for CONTIDIGITAL (digital subscriptions, AI tools, VPNs, software licenses, streaming, gaming, education).
+Extract ONLY legitimate, distinct consumer digital brands/services to create as store products.
+Strictly IGNORE random junk, test items, balance top-ups, SMM social boosts (Facebook Stars, Instagram Shares/Likes/Followers, TikTok Coins), phone OTP rentals, raw developer API credit keys (like API CODEX), or generic spam.
+Return up to 15 clean canonical product families.
+Titles: ${JSON.stringify(sampleTitles)}
+Return JSON: {"families": [{"family": "Clean Brand Name", "categorySlug": "streaming|ai-software|education-utilities|iptv", "keyword": "exact lowercase match substring"}]}`;
+
+      const { data, model } = await runGeminiJson(prompt, DiscoverFamiliesResponseSchema);
+      return NextResponse.json({ ok: true, usedAi: true, model, ...data });
+    }
+
+    return NextResponse.json({ ok: false, error: 'Unsupported mode' }, { status: 400 });
+  } catch (err: any) {
+    return NextResponse.json(
+      { ok: false, error: err?.message || 'AI analysis failed' },
+      { status: 500 }
+    );
+  }
+}
