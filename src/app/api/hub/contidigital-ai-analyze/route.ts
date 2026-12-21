@@ -45,7 +45,11 @@ function extractJsonObject(raw: string): unknown {
   return JSON.parse(slice);
 }
 
-async function runGeminiJson<T>(prompt: string, schema: z.ZodType<T>): Promise<{ data: T; model: string }> {
+async function runGeminiJson<T>(
+  prompt: string,
+  schema: z.ZodType<T>,
+  timeoutMs = 15000
+): Promise<{ data: T; model: string }> {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || '').trim();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY missing on AMINA Agent Hub');
@@ -60,7 +64,7 @@ async function runGeminiJson<T>(prompt: string, schema: z.ZodType<T>): Promise<{
         temperature: 0.15,
         maxOutputTokens: 4096,
         maxRetries: 0,
-        abortSignal: AbortSignal.timeout(14000),
+        abortSignal: AbortSignal.timeout(timeoutMs),
         prompt: `${prompt}\n\nIMPORTANT: Return ONLY valid raw JSON with no markdown fences and no extra commentary.`
       });
       const parsed = extractJsonObject(result.text);
@@ -117,22 +121,28 @@ const OrganizeCatalogResponseSchema = z.object({
   merges: z
     .array(
       z.object({
-        canonicalName: z.string().min(2),
-        canonicalFamily: z.string().min(2),
-        canonicalSlug: z.string().min(2),
-        categorySlug: z.enum(['streaming', 'ai-software', 'education-utilities', 'iptv']).optional(),
-        productIds: z.array(z.string().min(10)).min(2)
+        canonicalName: z.string().min(1),
+        canonicalFamily: z.string().min(1),
+        canonicalSlug: z.string().min(1),
+        categorySlug: z
+          .enum(['streaming', 'ai-software', 'education-utilities', 'iptv'])
+          .optional()
+          .catch(undefined),
+        productIds: z.array(z.string().min(6)).min(2)
       })
     )
     .default([]),
   renames: z
     .array(
       z.object({
-        productId: z.string().min(10),
-        cleanName: z.string().min(2),
-        cleanFamily: z.string().min(2),
-        cleanSlug: z.string().min(2),
-        categorySlug: z.enum(['streaming', 'ai-software', 'education-utilities', 'iptv']).optional()
+        productId: z.string().min(6),
+        cleanName: z.string().min(1),
+        cleanFamily: z.string().min(1),
+        cleanSlug: z.string().min(1),
+        categorySlug: z
+          .enum(['streaming', 'ai-software', 'education-utilities', 'iptv'])
+          .optional()
+          .catch(undefined)
       })
     )
     .default([])
@@ -230,7 +240,7 @@ Analyze the entire store product catalog below and fix TWO problems:
 Catalog: ${JSON.stringify(productsList)}
 Return JSON: {"merges": [...], "renames": [...]}`;
 
-      const { data, model } = await runGeminiJson(prompt, OrganizeCatalogResponseSchema);
+      const { data, model } = await runGeminiJson(prompt, OrganizeCatalogResponseSchema, 25000);
       return NextResponse.json({ ok: true, usedAi: true, model, ...data });
     }
 
