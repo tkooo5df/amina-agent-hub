@@ -9,7 +9,16 @@ import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
 
 export const maxDuration = 60;
 
-const MODELS = [...ADMIN_VOICE_LLM_FALLBACKS, 'gemini-flash-latest'];
+const MODELS = [
+  'gemini-3.1-flash-lite-preview',
+  'gemini-flash-lite-latest',
+  'gemini-3.7-flash',
+  'gemini-4-hydrogen',
+  'gemini-helium',
+  'gemini-4-helium',
+  ...ADMIN_VOICE_LLM_FALLBACKS,
+  'gemini-flash-latest',
+].filter((m, idx, arr) => arr.indexOf(m) === idx);
 
 async function isAuthorizedRequest(req: Request): Promise<boolean> {
   const auth = (req.headers.get('authorization') || '').trim();
@@ -219,7 +228,8 @@ Supplier descriptions to study & rewrite: ${JSON.stringify(supplierDescriptions)
 Supplier titles: ${JSON.stringify(supplierTitles)}
 
 Strict Rules:
-- FORBIDDEN: Do NOT reuse any generic boilerplate intro across products (NEVER write "احصل على اشتراك ... الرسمي بتسليم سريع وضمان موثوق"). Every product MUST open with a bespoke sentence explaining what "${productName}" actually does and who it is for, incorporating concrete details studied from the supplier descriptions/titles!
+- FORBIDDEN: Do NOT reuse any generic boilerplate intro across products (NEVER write "احصل على اشتراك ... الرسمي بتسليم سريع وضمان موثوق", NEVER write "تفاصيل من عرض المورد" or "Détails fournisseur" or "Supplier specs", and NEVER copy raw supplier admin notes like "contact admin", "whoever wants", or "mail | pass | 2fa").
+- Every product MUST open with a bespoke, customer-friendly sentence explaining what "${productName}" actually does and who it is for, incorporating concrete features & usage rules rewritten naturally from the supplier info!
 - Explain the exact delivery/activation format (ready account, link, email invite, license key, upgrade on account, API credits/key, or cookies) and account type (Private / Shared / Family).
 - Include any important supplier rules or specs (e.g., API credit quota, device limits, no password change for shared profiles, instant vs manual activation).
 - Explicitly state the EXACT WARRANTY duration in ALL THREE languages (AR / FR / EN) and mention available payments (BaridiMob, Edahabia/CIB, CCP, Binance Pay / USDT).
