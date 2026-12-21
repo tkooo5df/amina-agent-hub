@@ -172,27 +172,29 @@ ${JSON.stringify(items)}
 
 Return JSON: {"decisions": [...]} containing one object per item "idx":
 1. "relevant":
-   - Set false if this item is a DIFFERENT product/brand from "${family}".
-   - CRITICAL: Set false (AND keepForCustomer: false) if "description" or "title" indicates an EMPTY / UNSUBSCRIBED / NO-PLAN account (e.g., "with no membership or plan", "asks for payment on login", "no active plan", "empty account") when selling an active "${family}" subscription! Do NOT reject paid top-ups/stars/OTP/API credits if they are the actual requested product.
+   - Set false if this item is a DIFFERENT product/brand from "${family}" (CRITICAL: "Autodesk 3ds Max" != "HBO Max"; "Tài khoản Figma" != "VidIQ"; "CapCut Credits" != "Credit Codex"; "Autodesk Admin" != "Microsoft Office").
+   - CRITICAL: Set false (AND keepForCustomer: false) if "description" or "title" indicates an EMPTY / UNSUBSCRIBED / NO-PLAN account (e.g., "No Plan", "Kling No Plan 65credit", "with no membership or plan", "asks for payment on login", "no active plan", "empty account", "free plan") when selling an active "${family}" subscription!
 2. "accessFormat": MUST accurately classify HOW the buyer receives it based on BOTH title AND description:
    - "link" = activation/login/access link (e.g. description says "Receive an automatic/automated login link", "[LINK]", promo link, sheerid link)
-   - "invite" = email invitation / workspace team seat on buyer's email (ONLY for products that genuinely have team/family email invites like ChatGPT Team, Canva, Figma, Notion, Spotify Family! CRITICAL: Streaming services like Netflix, Disney+, Crunchyroll, Prime Video, HBO, IPTV do NOT have team/workspace email invites — NEVER mark a Netflix listing as "invite"! If a Netflix listing mentions "own email", check description: if it's a no-membership account reject it; otherwise it is "account" or "upgrade").
+   - "invite" = email invitation / workspace team seat on buyer's email (ONLY for products that genuinely have team/family email invites like ChatGPT Team, Canva, Figma, Notion, Autodesk, Adobe Team, Cursor Team! CRITICAL: Streaming/VPN/AI-video/individual tools like Netflix, Disney+, Crunchyroll, Prime Video, HBO, IPTV, CapCut, Veo, Kling, Suno, Runway, ElevenLabs, NordVPN, Surfshark NEVER have team email invites! Also NEVER mark a "share", "shared", "slot", or "Individual" listing as "invite"! If a listing says "Own Email" or "Your Email" without "invite"/"team"/"family", classify as "upgrade", NOT "invite").
    - "key" = license key / product key / code / voucher / serial ([KEY], cdk, code, voucher)
-   - "upgrade" = activation/renewal/upgrade directly on buyer's existing active account
+   - "upgrade" = activation/renewal/upgrade directly on buyer's existing active account / own email
    - "cookies" = browser cookies JSON/session file (when it's raw cookies without link/account access)
-   - "account" = ready-made login account or profile credentials
+   - "account" = ready-made login account or shared profile credentials
 3. "accountType":
-   - CRITICAL DESCRIPTION CHECK: If title OR description says "slot", "1 profile", "private slot", "single profile", "pin code", "use 1 device", "use only one device", or "do not change password" (even if the word "Private" appears before "slot"!) -> set "Shared" (it is 1 shared profile slot on an account, NOT a full dedicated account!).
+   - CRITICAL DESCRIPTION CHECK: If title OR description says "slot", "share", "shared", "1 profile", "private slot", "single profile", "pin code", "use 1 device", "use only one device", or "do not change password" (even if the word "Private" appears before "slot"!) -> set "Shared" (it is 1 shared profile slot on an account, NOT a full dedicated account!).
    - Set "Family" ONLY when description says "Family plan" / "5 profiles" / "5 users".
    - Set "Private" ONLY for full dedicated single-buyer accounts/admin access/links/keys/upgrades/invites.
 4. "qualityTier": CRITICAL DEDUPLICATION RULE! Never split identical plans into duplicate offers!
-   - For Netflix and streaming services: "Premium", "4K", "4K UHD", "Ultra HD" are ALL the SAME plan -> ALWAYS output "4K UHD" (for Netflix) or "Premium" (for other streaming), unless it explicitly says "Standard" or "Basic"! NEVER output both "Premium" and "4K UHD" for the same duration & accessFormat!
+   - For Netflix: "Premium", "4K", "4K UHD", "Ultra HD" are ALL the SAME plan -> ALWAYS output "4K UHD" (unless explicitly "Standard" or "Basic").
+   - For other streaming & VPNs (Disney+, Crunchyroll, Prime Video, HBO, Spotify, YouTube, Surfshark, NordVPN): ALWAYS output "Premium" (unless explicitly "Standard" or "Basic").
+   - For SaaS/AI tools whose flagship plan is "Pro" (Wispr Flow, Framer, Figma, CapCut, Canva, Cursor, Perplexity, Kling, Suno, Runway, HeyGen, ElevenLabs, Gamma, Lovable, Replit, Bolt): unify bare "Premium" and "Pro" as "Pro" (unless explicitly "Ultra", "Max", "Plus", "Business", or "Standard"). Never emit both "Pro" and "Premium" for the exact same plan! For "Autodesk 3ds Max", "Max" is the software name, NOT a tier — output "Premium".
    - Keep qualityTier short (1-2 words max): "4K UHD", "Premium", "Plus", "Pro", "Business", "Standard", "Ultra".
-5. "durationDays": Canonical integer (28-31d / 1m -> 30, 90d / 3m -> 90, 180d / 6m -> 180, 350-366d / 12m / 1y -> 365, 7d / 1w -> 7, lifetime -> 3650).
-6. "durationAr", "durationFr", "durationEn": e.g. "شهر واحد" / "1 mois" / "1 month", "3 أشهر" / "3 mois" / "3 months".
+5. "durationDays": Canonical integer (28-31d / 1m -> 30, 90d / 3m -> 90, 180d / 6m -> 180, 350-366d / 12m / 1y / 1Y -> 365, 2 Años / 2y -> 730, 3y / 3 years -> 1095, 7d / 1w -> 7, lifetime -> 3650). Watch carefully for "1Y", "3y", "2 Años"!
+6. "durationAr", "durationFr", "durationEn": e.g. "شهر واحد" / "1 mois" / "1 month", "سنة كاملة" / "1 an" / "1 year", "3 سنوات" / "3 ans" / "3 years".
 7. "warrantyAr", "warrantyFr", "warrantyEn": Parse exact warranty from title + description ("29 Day Warranty" -> "ضمان 29 يوم", "28-Day" -> "ضمان 28 يوم", "[NW]" / "Non warranty" -> "بدون ضمان (فحص عند التسليم)", "[FW]" / "full warranty" -> "ضمان كامل المدة (<durationAr>)").
 8. "keepForCustomer": Strict deduplication & curation!
-   - Aim for 1–6 clean, genuinely distinct offers (standard durations 30d/90d/180d/365d).
+   - Aim for 1–6 clean, genuinely distinct offers (standard durations 30d/90d/180d/365d/730d/1095d).
    - NEVER keep two listings that share the exact same accessFormat + accountType + durationDays unless their plan tiers genuinely differ (e.g. ChatGPT Plus vs Pro); for identical plan + duration + format, mark ONLY the cheapest reliable/warranted one as keepForCustomer: true and mark redundant/overpriced duplicates as false!
    - Exclude raw cookies when real links or accounts exist for the same duration.`;
 
