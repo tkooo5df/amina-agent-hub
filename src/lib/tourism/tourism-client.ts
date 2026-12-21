@@ -254,20 +254,89 @@ export async function appendTourismListingPhotos(params: {
   imageUrls: string[];
   actor?: string;
 }) {
-  return withCloudFallback(
+  const cleanIncoming = Array.from(
+    new Set(
+      (params.imageUrls || [])
+        .map((u) => String(u || '').trim())
+        .filter((u) => /^https?:\/\//i.test(u))
+    )
+  );
+  if (cleanIncoming.length === 0) {
+    return {
+      ok: false,
+      error: 'No valid image URLs provided.'
+    } as Record<string, unknown>;
+  }
+
+  let existingUrls: string[] = [];
+  let resolvedTarget = params.idOrSlug;
+  try {
+    const details = (await getTourismListingDetails({
+      kind: params.kind,
+      idOrSlugOrTitle: params.idOrSlug
+    })) as {
+      ok?: boolean;
+      id?: string;
+      images?: Array<{ url?: string; path?: string } | string>;
+    };
+    if (details?.ok) {
+      if (details.id) resolvedTarget = String(details.id);
+      if (Array.isArray(details.images)) {
+        existingUrls = details.images
+          .map((item) =>
+            typeof item === 'string'
+              ? item.trim()
+              : String(item?.url || item?.path || '').trim()
+          )
+          .filter(Boolean);
+      }
+    }
+  } catch {
+    // Continue gracefully if pre-check fails
+  }
+
+  const existingSet = new Set(existingUrls.map((u) => u.toLowerCase()));
+  const trulyNew = cleanIncoming.filter((u) => !existingSet.has(u.toLowerCase()));
+  const alreadyAttachedCount = cleanIncoming.length - trulyNew.length;
+
+  if (trulyNew.length === 0 && existingUrls.length > 0) {
+    return {
+      ok: true,
+      alreadyAttached: true,
+      newlyAddedCount: 0,
+      alreadyAttachedCount,
+      photosCount: existingUrls.length,
+      imagesCount: existingUrls.length,
+      verified: true,
+      note: 'All requested photo URLs are already attached to this listing. Do NOT re-append them.'
+    } as Record<string, unknown>;
+  }
+
+  const urlsToAppend = trulyNew.length > 0 ? trulyNew : cleanIncoming;
+  const writeRes = await withCloudFallback(
     () =>
       tourismRequest<Record<string, unknown>>('/listings', {
         method: 'PATCH',
-        body: { action: 'photos', ...params }
+        body: { action: 'photos', ...params, idOrSlug: resolvedTarget, imageUrls: urlsToAppend }
       }),
     () =>
       sbUpdateTourismListing({
         kind: params.kind,
-        idOrSlugOrTitle: params.idOrSlug,
-        appendImageUrls: params.imageUrls,
+        idOrSlugOrTitle: resolvedTarget,
+        appendImageUrls: urlsToAppend,
         actor: params.actor
       }) as Promise<Record<string, unknown>>
   );
+
+  if (writeRes && writeRes.ok) {
+    return {
+      ...writeRes,
+      newlyAddedCount: urlsToAppend.length,
+      alreadyAttachedCount,
+      verified: true
+    };
+  }
+  return writeRes;
 }
 
 export async function toggleTourismListingStatus(params: {

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/admin-voice';
 import { createContidigitalToolSet } from '@/lib/ai/contidigital-tools';
 import { createDeliverableToolSet } from '@/lib/ai/deliverable-tools';
+import { createImageToolSet } from '@/lib/ai/image-tools';
 import { RESILIENT_EXECUTION_PROTOCOL } from '@/lib/ai/resilient-runner';
 import {
   deleteMemory,
@@ -60,12 +61,14 @@ CONTIDIGITAL EXCLUSIVE OPERATIONS (100% Cloud 24/7):
 - **Accounting, Employee Analytics & Facebook Ads:** Pull revenue, COGS, net profit, ROI, and per-employee sales/accounts-sold analytics via \`contiGetAccountingAndEmployeeStats\`. Inspect/manage Facebook Ads & Auto-Rules via \`contiManageFacebookAdsAndRules\` (warn clearly if FB token is expired).
 - **Employees, Exchange Rate, Customers & Coupons:** Create/update/remove employee accounts & permissions (\`contiManageEmployees\`), view/update USD->DZD exchange rate (\`contiExchangeRate\`), and search customers or manage discount coupons (\`contiCustomersAndCoupons\`).
 - **AI Product Manager (مسير المنتجات بالذكاء الاصطناعي):** Use \`contiAiProductManager\` to check status/schedule (auto every 5h), compare supplier prices for any family (e.g. Netflix, ChatGPT, Gemini), automatically pick cheapest in-stock suppliers + apply the permanent 40% profit margin, auto-discover & auto-create new missing supplier families matching store filters directly, set stock, set explicit warranty duration (الضمان كم سيكون), write AR/FR/EN multi-language descriptions with account type (Private/Shared/Family) & duration, and generate/guess product thumbnails using the official AI prompt.
+- **Image Generation & Visual Analysis:** You have \`generateAiImages\`, \`searchWebImages\`, and \`analyzeImage\` available 24/7 in the cloud! Whenever Boss Amine asks to create/design a promotional banner, thumbnail, or product image for CONTIDIGITAL, call \`generateAiImages(prompt, aspectRatio, projectName: "CONTIDIGITAL")\` and send it via \`deliverOutput({ kind: "image", imageUrls })\`. Whenever he asks to analyze/read/critique an image or screenshot, call \`analyzeImage\`.
 - **Strict Honesty:** NEVER claim an action succeeded unless the tool returned \`ok: true\` in this turn.`;
 
 export function createContidigitalOnlyAgent(config: { defaultActor?: string; modelId?: string } = {}) {
   const google = createGoogleProvider();
   let currentActor = config.defaultActor || 'telegram:digitmine_bot';
   let currentLocale: 'ar' | 'fr' | 'en' = 'ar';
+  let currentChatId: number | undefined;
   let activeStagedMedia: string[] = [];
   const modelId = config.modelId || ADMIN_VOICE_LLM_FALLBACKS[0];
 
@@ -98,6 +101,14 @@ export function createContidigitalOnlyAgent(config: { defaultActor?: string; mod
       })),
 
       ...createDeliverableToolSet(),
+
+      ...createImageToolSet(() => ({
+        getChatId: () => currentChatId,
+        getBotKey: () => 'digitmine',
+        getProjectHint: () => 'contidigital',
+        getStagedMedia: () => activeStagedMedia,
+        getLocale: () => currentLocale
+      })),
 
       ...createProjectKnowledgeTools(() => ({
         defaultWorkspaceId: 'contidigital',
@@ -182,6 +193,7 @@ export function createContidigitalOnlyAgent(config: { defaultActor?: string; mod
     prepareCall: async ({ options, ...settings }) => {
       if (options.actor) currentActor = options.actor;
       if (options.locale) currentLocale = options.locale;
+      if (options.chatId !== undefined) currentChatId = options.chatId;
       activeStagedMedia = Array.isArray(options.stagedMediaUrls)
         ? Array.from(new Set(options.stagedMediaUrls.map((u) => String(u).trim()).filter(Boolean)))
         : [];

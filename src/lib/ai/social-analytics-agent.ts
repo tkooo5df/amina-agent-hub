@@ -7,6 +7,7 @@ import {
   createMemoryAndKnowledgeTools
 } from '@/lib/ai/agent-memory';
 import { createDeliverableToolSet } from '@/lib/ai/deliverable-tools';
+import { createImageToolSet } from '@/lib/ai/image-tools';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
 import {
   buildProjectAndSkillsPromptSection,
@@ -127,7 +128,14 @@ export function createSocialAnalyticsAgent(
         defaultWorkspaceId: preferredWorkspaceId
       })),
 
-      ...createDeliverableToolSet()
+      ...createDeliverableToolSet(),
+
+      ...createImageToolSet(() => ({
+        getChatId: () => currentChatId,
+        getBotKey: () => 'default',
+        getProjectHint: () => preferredWorkspaceId,
+        getLocale: () => currentLocale
+      }))
     },
     prepareCall: async ({ options, ...settings }) => {
       if (options.actor) currentActor = options.actor;

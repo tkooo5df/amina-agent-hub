@@ -4,14 +4,8 @@ import { ToolLoopAgent, tool, isStepCount, type InferAgentUIMessage } from 'ai';
 import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/admin-voice';
-import {
-  generateAndUploadAiImages,
-  searchAndUploadWebImages
-} from '@/lib/ai/image-tools';
-import {
-  getRecentUploadedMediaHistory,
-  recordUploadedMediaHistory
-} from '@/lib/telegram/session-store';
+import { createImageToolSet } from '@/lib/ai/image-tools';
+import { getRecentUploadedMediaHistory } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
 import { createDeliverableToolSet } from '@/lib/ai/deliverable-tools';
 import { RESILIENT_EXECUTION_PROTOCOL } from '@/lib/ai/resilient-runner';
@@ -329,56 +323,18 @@ export function createPublisherOnlyAgent(
         auditPrefix: 'publisher_bot'
       })),
 
-      searchWebImages: tool({
-        description:
-          'Search Openverse and Wikimedia for real clean promotional photos and upload them to Cloudinary for social media posts.',
-        inputSchema: z.object({
-          query: z.string().min(2),
-          limit: z.number().int().min(1).max(4).default(2)
-        }),
-        execute: async ({ query, limit }) => {
-          const res = await searchAndUploadWebImages({ query, count: limit });
-          if (currentChatId !== undefined && res.images.length > 0) {
-            recordUploadedMediaHistory(
-              currentChatId,
-              res.images.map((a) => ({ url: a.url, kind: 'image', caption: a.title || query })),
-              activeBotKey
-            );
-          }
-          return {
-            ok: res.ok && res.images.length > 0,
-            count: res.images.length,
-            imageUrls: res.images.map((a) => a.url),
-            error: res.error
-          };
-        }
-      }),
-
-      generateAiImages: tool({
-        description:
-          'Generate bespoke promotional images using Gemini AI image generation and upload them to Cloudinary ready for social publishing.',
-        inputSchema: z.object({
-          prompt: z.string().min(4),
-          count: z.number().int().min(1).max(3).default(1)
-        }),
-        execute: async ({ prompt, count }) => {
-          const res = await generateAndUploadAiImages({ prompt, count });
-          if (currentChatId !== undefined && res.images.length > 0) {
-            recordUploadedMediaHistory(
-              currentChatId,
-              res.images.map((a) => ({ url: a.url, kind: 'image', caption: prompt.slice(0, 80) })),
-              activeBotKey
-            );
-          }
-          return {
-            ok: res.ok && res.images.length > 0,
-            count: res.images.length,
-            imageUrls: res.images.map((a) => a.url),
-            reason: res.reason,
-            error: res.error
-          };
-        }
-      }),
+      ...createImageToolSet(() => ({
+        getChatId: () => currentChatId,
+        getBotKey: () => activeBotKey,
+        getProjectHint: () => configuredWorkspaceLabel || configuredWorkspaceId,
+        getStagedMedia: () =>
+          currentChatId !== undefined
+            ? getRecentUploadedMediaHistory(currentChatId, 5, activeBotKey)
+                .filter((m) => m.kind === 'image')
+                .map((m) => m.url)
+            : [],
+        getLocale: () => currentLocale
+      })),
 
       listRecentUploadedMedia: tool({
         description: 'List recently uploaded photos/videos in this Publisher Bot session.',

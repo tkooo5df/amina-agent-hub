@@ -4,10 +4,11 @@ import { generateText } from 'ai';
 import { z } from 'zod';
 import { requireHubAuth } from '@/lib/auth/hub-auth';
 import { timingSafeEqualStr } from '@/lib/security/crypto';
+import { generateAndUploadAiImages } from '@/lib/ai/image-tools';
 
 export const maxDuration = 60;
 
-const MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'];
+const MODELS = ['gemini-3.1-flash-lite-preview', 'gemini-3-flash-preview'];
 
 async function isAuthorizedRequest(req: Request): Promise<boolean> {
   const auth = (req.headers.get('authorization') || '').trim();
@@ -72,19 +73,19 @@ async function runGeminiJson<T>(prompt: string, schema: z.ZodType<T>): Promise<{
 const AnalyzeOffersResponseSchema = z.object({
   decisions: z.array(
     z.object({
-      idx: z.number().int(),
+      idx: z.coerce.number().int(),
       relevant: z.boolean(),
-      accessFormat: z.enum(['account', 'invite', 'link', 'key', 'upgrade', 'cookies']),
-      accountType: z.enum(['Private', 'Shared', 'Family']),
-      qualityTier: z.string().min(1),
-      durationDays: z.number().int().positive(),
-      durationAr: z.string().min(1),
-      durationFr: z.string().min(1),
-      durationEn: z.string().min(1),
-      warrantyAr: z.string().min(1),
-      warrantyFr: z.string().min(1),
-      warrantyEn: z.string().min(1),
-      keepForCustomer: z.boolean()
+      accessFormat: z.enum(['account', 'invite', 'link', 'key', 'upgrade', 'cookies']).catch('account'),
+      accountType: z.enum(['Private', 'Shared', 'Family']).catch('Private'),
+      qualityTier: z.string().min(1).catch('Premium'),
+      durationDays: z.coerce.number().int().positive().catch(30),
+      durationAr: z.string().min(1).catch('شهر واحد'),
+      durationFr: z.string().min(1).catch('1 mois'),
+      durationEn: z.string().min(1).catch('1 month'),
+      warrantyAr: z.string().min(1).catch('ضمان كامل المدة'),
+      warrantyFr: z.string().min(1).catch('Garantie complète'),
+      warrantyEn: z.string().min(1).catch('Full duration warranty'),
+      keepForCustomer: z.boolean().catch(true)
     })
   )
 });
@@ -120,7 +121,7 @@ export async function POST(req: Request) {
   try {
     if (mode === 'analyze_offers') {
       const family = String(body.family || '').trim();
-      const items = Array.isArray(body.items) ? body.items.slice(0, 60) : [];
+      const items = Array.isArray(body.items) ? body.items.slice(0, 30) : [];
       if (!family || items.length === 0) {
         return NextResponse.json({ ok: false, error: 'family and non-empty items required' }, { status: 400 });
       }
@@ -132,7 +133,7 @@ Items:
 ${JSON.stringify(items)}
 
 Return JSON: {"decisions": [...]} containing one object per item "idx":
-1. "relevant": false ONLY if this item is NOT actually "${family}" (e.g. wrong product like "ChatGPT Go" when family is "ChatGPT" unless appropriate, OTP phone rentals, guide/tutorial, unrelated add-on, SMM views/followers).
+1. "relevant": false ONLY if this item is NOT actually "${family}" (e.g. wrong product like "ChatGPT Go" when family is "ChatGPT", raw token/credit pools like "API CODEX-10M" or "50M", OTP phone rentals, guide/tutorial, unrelated add-on, SMM views/followers).
 2. "accessFormat": MUST accurately classify HOW the buyer receives it:
    - "link" = activation link / promo link / redeem link ([LINK], link, promo, sheerid link)
    - "invite" = email invitation / workspace invite / team seat on buyer's email (invite, own email, seat, family invite)
@@ -178,13 +179,49 @@ Return JSON: {"ar": "...", "fr": "...", "en": "...", "shortDescriptionAr": "..."
       }
       const prompt = `You are categorizing supplier digital product titles for CONTIDIGITAL (digital subscriptions, AI tools, VPNs, software licenses, streaming, gaming, education).
 Extract ONLY legitimate, distinct consumer digital brands/services to create as store products.
-Strictly IGNORE random junk, test items, balance top-ups, SMM social boosts (Facebook Stars, Instagram Shares/Likes/Followers, TikTok Coins), phone OTP rentals, raw developer API credit keys (like API CODEX), or generic spam.
-Return up to 15 clean canonical product families.
+Strictly IGNORE random junk, test items, balance top-ups, SMM social boosts (Facebook Stars, Instagram Shares/Likes/Followers, TikTok Coins), phone OTP rentals, raw developer API credit keys (like API CODEX), proxy bandwidth packs (MB/GB), or generic spam.
+Rules for clean naming:
+- "family" MUST be ONLY the clean canonical brand/product name WITHOUT durations, sizes, or warranty codes (e.g. "Scribd", "PureVPN", "Picsart", "Adguard VPN", "Norton VPN", "IPVanish VPN", "Proton VPN", "HMA VPN", "Chess.com", "Udemy", "Apple Music", "Runway", "Coursera", "Wispr Flow", "Hotspot Shield", "Windsurf", "Luma AI"). NEVER output "SCRIBD FW", "PureVPN Days", or "Picsart Days".
+- "keyword" MUST be an exact short lowercase substring present inside the supplier titles (e.g. "scribd", "purevpn", "picsart", "adguard", "chess").
+Return up to 30 clean canonical product families.
 Titles: ${JSON.stringify(sampleTitles)}
 Return JSON: {"families": [{"family": "Clean Brand Name", "categorySlug": "streaming|ai-software|education-utilities|iptv", "keyword": "exact lowercase match substring"}]}`;
 
       const { data, model } = await runGeminiJson(prompt, DiscoverFamiliesResponseSchema);
       return NextResponse.json({ ok: true, usedAi: true, model, ...data });
+    }
+
+    if (mode === 'generate_thumbnail') {
+      const productName = String(body.productName || body.family || '').trim();
+      const brand = String(body.brand || productName).trim();
+      const customPrompt = String(body.prompt || '').trim();
+      if (!productName && !customPrompt) {
+        return NextResponse.json({ ok: false, error: 'productName or prompt required' }, { status: 400 });
+      }
+      const prompt =
+        customPrompt ||
+        `Create a premium horizontal 16:9 ecommerce thumbnail for a digital subscription product "${productName}" (brand: "${brand}"). Luxurious physical rounded-square collectible object on dark obsidian studio backdrop with the authentic official pictorial brand icon centered inside translucent tinted glass and brushed stone/resin depth. NO typography or brand text inside the square.`;
+
+      const imgRes = await generateAndUploadAiImages({
+        prompt,
+        count: 1,
+        aspectRatio: '16:9',
+        folder: 'contidigital/ai-images'
+      });
+
+      if (!imgRes.ok || !imgRes.images[0]?.url) {
+        return NextResponse.json(
+          { ok: false, error: imgRes.error || 'Thumbnail generation failed' },
+          { status: 500 }
+        );
+      }
+
+      return NextResponse.json({
+        ok: true,
+        url: imgRes.images[0].url,
+        source: imgRes.images[0].source,
+        modelUsed: imgRes.images[0].providerModel || imgRes.providerUsed || 'amina-image'
+      });
     }
 
     return NextResponse.json({ ok: false, error: 'Unsupported mode' }, { status: 400 });

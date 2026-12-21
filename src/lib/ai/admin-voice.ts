@@ -3,13 +3,9 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { ToolLoopAgent, tool, isStepCount, type InferAgentUIMessage } from 'ai';
 import { z } from 'zod';
 import { listRecentCloudinaryMedia } from '@/lib/cloudinary/server';
+import { createImageToolSet } from '@/lib/ai/image-tools';
 import {
-  generateAndUploadAiImages,
-  searchAndUploadWebImages
-} from '@/lib/ai/image-tools';
-import {
-  getRecentUploadedMediaHistory,
-  recordUploadedMediaHistory
+  getRecentUploadedMediaHistory
 } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
 import { createContidigitalToolSet } from '@/lib/ai/contidigital-tools';
@@ -72,7 +68,8 @@ export const ADMIN_VOICE_INSTRUCTIONS = `You are "أمينة" (Amina), a real, a
 CLOUD-FIRST ALWAYS-ON EXECUTION (VERCEL CLOUD vs PC-ONLY PUBLISHING):
 - You run 24/7 in the Vercel cloud! Even when Boss Amine's local PC is turned OFF:
   * ALL CONTIDIGITAL (contidigital.online / Vault Digital Lux) Store controls (contiGetStoreOverview, contiListChats, contiReadChat, contiReplyToChat, contiInspectScreenshotOrReceipt, contiAnalyzeAndPublishCustomerProofs, contiListOrDeleteProofs, contiRecordOfflineSale, contiListOrdersAndManage, contiSearchAndCompareSuppliers, contiManageProductsAndStock, contiGetAccountingAndEmployeeStats, contiManageFacebookAdsAndRules, contiManageEmployees, contiExchangeRate, contiCustomersAndCoupons) work 100% IN THE CLOUD 24/7!
-  * ALL GHAEXPLORE Tourism site controls (getTodaySummary, findListingForAction, getListingDetails, createAdminListing, updateAdminListing, deleteAdminListing, toggleListingStatus, addPhotosToListing, searchAdminBookings, confirmBooking, declineOrCancelBooking, verifyBookingPayment, rejectBookingPayment, blockServiceDates, listReferenceData, searchPartners, createPartner, updatePartner), plus web/AI image tools (searchWebImages, generateAiImages), persistent memory, SKILL.md knowledge, voice STT/TTS, and deliverOutput work 100% IN THE CLOUD without the PC!
+  * ALL GHAEXPLORE Tourism site controls (getTodaySummary, findListingForAction, getListingDetails, createAdminListing, updateAdminListing, deleteAdminListing, toggleListingStatus, addPhotosToListing, searchAdminBookings, confirmBooking, declineOrCancelBooking, verifyBookingPayment, rejectBookingPayment, blockServiceDates, listReferenceData, searchPartners, createPartner, updatePartner), plus cross-project AI image generation & vision analysis tools (generateAiImages, searchWebImages, analyzeImage), persistent memory, SKILL.md knowledge, voice STT/TTS, and deliverOutput work 100% IN THE CLOUD without the PC!
+  * IMAGE GENERATION & ANALYSIS (ALL PROJECTS): Whenever Boss Amine asks to create/generate/design an image for ANY project (GHEXPLORE, abride, CONTIDIGITAL, ECOMMERCE, etc.), ALWAYS call generateAiImages (with a rich English prompt, matching aspectRatio: "1:1" | "4:5" | "16:9" | "9:16", and projectName) and deliver the generated Cloudinary imageUrls via deliverOutput({ kind: "image", imageUrls }) (or attach them directly to a listing/post if requested). Whenever he sends/references an image and asks to analyze, read text/OCR, critique, or inspect it, call analyzeImage!
   * ONLY social media / Facebook publishing & local Chrome browser controls (FBLIVE tools: publishToFacebookGroups, publishToSocialMedia, startPublisherAutoComments, openAllPlatformsForMonitoring, openPlatformAnalyticsDashboard, browserTabsAndNavigate, browserInspectAndAct, fblive*) require Boss Amine's local PC/FBLIVE tunnel to be turned on!
   * If FBLIVE is offline when Boss Amine asks about GHAEXPLORE or cloud operations, NEVER say the system is offline — execute his GHAEXPLORE/cloud task directly! Only if he specifically asks to publish or run local Chrome browser actions while the PC/FBLIVE tunnel is offline, explain warmly in 1 Darija sentence that publishing/PC browser needs his PC & FBLIVE running, while everything else in GHAEXPLORE works right now in the cloud.
 
@@ -692,61 +689,13 @@ export function createAdminVoiceAgent(
         }
       }),
 
-      searchWebImages: tool({
-        description:
-          'Search real public web/Google/Wikimedia/Openverse images by query (and English/French translation keywords), download verified images, and upload them cleanly to Cloudinary so they can be attached to a listing or sent to Boss Amine.',
-        inputSchema: z.object({
-          query: z.string().min(2).describe('Search query in Arabic or French/English'),
-          englishQuery: z
-            .string()
-            .optional()
-            .describe('English/Latin query (e.g. "Beni Isguen Ghardaia Algeria architecture") for much better web photo hits'),
-          count: z.number().int().min(1).max(5).default(3)
-        }),
-        execute: async ({ query, englishQuery, count }) => {
-          const res = await searchAndUploadWebImages({ query, englishQuery, count });
-          if (res.ok && currentChatId !== undefined) {
-            recordUploadedMediaHistory(
-              currentChatId,
-              res.images.map((img) => ({
-                url: img.url,
-                kind: 'image' as const,
-                caption: `web:${query}`
-              }))
-            );
-          }
-          return {
-            ...res,
-            imageUrls: res.images.map((i) => i.url)
-          };
-        }
-      }),
-
-      generateAiImages: tool({
-        description:
-          'Generate bespoke hospitality/destination images with Gemini AI image generation and upload them cleanly to Cloudinary. If quota is exceeded, returns ok: false with reason "quota_exceeded" — never substitute old photos!',
-        inputSchema: z.object({
-          prompt: z.string().min(5).describe('Detailed visual description of the image to generate'),
-          count: z.number().int().min(1).max(3).default(1)
-        }),
-        execute: async ({ prompt, count }) => {
-          const res = await generateAndUploadAiImages({ prompt, count });
-          if (res.ok && currentChatId !== undefined) {
-            recordUploadedMediaHistory(
-              currentChatId,
-              res.images.map((img) => ({
-                url: img.url,
-                kind: 'image' as const,
-                caption: `ai:${prompt.slice(0, 60)}`
-              }))
-            );
-          }
-          return {
-            ...res,
-            imageUrls: res.images.map((i) => i.url)
-          };
-        }
-      }),
+      ...createImageToolSet(() => ({
+        getChatId: () => currentChatId,
+        getBotKey: () => activeBotKey,
+        getProjectHint: () => lockedWorkspaceId || config.workspaceLabel || preferredWorkspaceId,
+        getStagedMedia: () => activeStagedMedia,
+        getLocale: () => currentLocale
+      })),
 
       blockServiceDates: tool({
         description:
