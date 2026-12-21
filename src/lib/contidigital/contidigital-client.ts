@@ -328,3 +328,15 @@ export async function mutateContidigitalCoupon(payload: Record<string, unknown>)
     body: payload
   });
 }
+
+export async function fetchContidigitalAiManager() {
+  return contidigitalRequest('/ai-manager', { timeoutMs: 20000 });
+}
+
+export async function mutateContidigitalAiManager(payload: Record<string, unknown>) {
+  return contidigitalRequest('/ai-manager', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 60000
+  });
+}

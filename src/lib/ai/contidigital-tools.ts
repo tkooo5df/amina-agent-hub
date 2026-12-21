@@ -5,6 +5,7 @@ import {
   deleteContidigitalProof,
   fetchContidigitalAccounting,
   fetchContidigitalAds,
+  fetchContidigitalAiManager,
   fetchContidigitalExchangeRate,
   fetchContidigitalOverview,
   listContidigitalChats,
@@ -14,6 +15,7 @@ import {
   listContidigitalProducts,
   listContidigitalProofs,
   mutateContidigitalAds,
+  mutateContidigitalAiManager,
   mutateContidigitalCoupon,
   mutateContidigitalEmployee,
   mutateContidigitalOrder,
@@ -684,6 +686,52 @@ export function createContidigitalToolSet(getCtx: () => ContidigitalToolContext)
           expiresAt: params.expiresAt,
           couponId: params.couponId,
           active: params.active
+        });
+      }
+    }),
+
+    contiAiProductManager: tool({
+      description:
+        'Manage CONTIDIGITAL AI Product Manager: check auto-sync status/schedule (every 5h), compare supplier prices for a family (e.g. Netflix, ChatGPT, Gemini), run automatic price/stock sync (+40% profit margin, cheapest supplier binding, AR/FR/EN descriptions, Private/Shared account types & durations, and AI product image guessing via the official prompt), or update settings.',
+      inputSchema: z.object({
+        action: z
+          .enum(['status', 'preview_family', 'run', 'update_config', 'generate_image'])
+          .default('status'),
+        family: z.string().optional().describe('Optional target family name like Netflix, ChatGPT, Gemini, Canva Pro'),
+        dryRun: z.boolean().optional().default(false),
+        forceDescriptions: z.boolean().optional().default(false),
+        forceImages: z.boolean().optional().default(false),
+        productId: z.string().uuid().optional(),
+        productName: z.string().optional(),
+        brand: z.string().optional(),
+        configPatch: z
+          .object({
+            enabled: z.boolean().optional(),
+            intervalHours: z.number().min(1).max(168).optional(),
+            profitMarginPercent: z.number().min(0).max(500).optional(),
+            autoUpdatePrices: z.boolean().optional(),
+            autoCreateMissingOffers: z.boolean().optional(),
+            autoCreateMissingProducts: z.boolean().optional(),
+            autoWriteDescriptions: z.boolean().optional(),
+            autoGenerateImages: z.boolean().optional(),
+            notifyTelegram: z.boolean().optional()
+          })
+          .optional()
+      }),
+      execute: async (params) => {
+        if (params.action === 'status') {
+          return fetchContidigitalAiManager();
+        }
+        return mutateContidigitalAiManager({
+          action: params.action,
+          family: params.family,
+          dryRun: params.dryRun,
+          forceDescriptions: params.forceDescriptions,
+          forceImages: params.forceImages,
+          productId: params.productId,
+          productName: params.productName,
+          brand: params.brand,
+          configPatch: params.configPatch
         });
       }
     })

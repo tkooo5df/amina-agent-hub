@@ -41,8 +41,10 @@ import {
   stripTelegramHtml
 } from '@/lib/telegram/format-telegram';
 import {
+  fetchContidigitalAiManager,
   getContidigitalConfig,
   listContidigitalProducts,
+  mutateContidigitalAiManager,
   mutateContidigitalOrder,
   readContidigitalChat,
   searchContidigitalSuppliers
@@ -1829,6 +1831,114 @@ export async function handleTelegramUpdate(
         token
       );
       return { handled: true, reason: `cd_chat:${sub}` };
+    }
+
+    if (data.startsWith('ai_mgr:')) {
+      const action = data.split(':')[1] || 'status';
+      const siteUrl = (getContidigitalConfig().siteUrl || 'https://www.contidigital.online').replace(/\/+$/, '');
+      if (action === 'run') {
+        await callTelegramApi(
+          'answerCallbackQuery',
+          { callback_query_id: cq.id, text: '🤖 جاري تشغيل مسير المنتجات الذكي...' },
+          token
+        ).catch(() => {});
+        const res = (await mutateContidigitalAiManager({ action: 'run', dryRun: false })) as {
+          ok?: boolean;
+          error?: string;
+          run?: {
+            familiesScanned?: number;
+            offersUpdated?: number;
+            offersCreated?: number;
+            descriptionsUpdated?: number;
+            imagesGenerated?: number;
+          };
+        };
+        if (!res.ok) {
+          await sendTelegramText(
+            chatId,
+            `❌ تعذر تشغيل مسير المنتجات: ${escapeTelegramCardHtml(res.error || 'خطأ غير معروف')}`,
+            undefined,
+            undefined,
+            token
+          );
+          return { handled: true, reason: 'ai_mgr_run_error' };
+        }
+        const r = res.run || {};
+        await sendTelegramText(
+          chatId,
+          [
+            '✅ <b>تم تشغيل مسير المنتجات الذكي بنجاح</b>',
+            '━━━━━━━━━━━━━━',
+            `🧩 <b>العائلات:</b> ${r.familiesScanned ?? 0}`,
+            `💰 <b>عروض محدثة:</b> ${r.offersUpdated ?? 0} | <b>عروض مضافة:</b> ${r.offersCreated ?? 0}`,
+            `📝 <b>أوصاف 3 لغات:</b> ${r.descriptionsUpdated ?? 0} | 🖼 <b>صور AI:</b> ${r.imagesGenerated ?? 0}`,
+          ].join('\n'),
+          undefined,
+          {
+            inline_keyboard: [
+              [
+                { text: '🔄 تشغيل مجدداً', callback_data: 'ai_mgr:run' },
+                { text: '📊 الحالة', callback_data: 'ai_mgr:status' }
+              ],
+              [{ text: '🌐 فتح لوحة المسير', url: `${siteUrl}/idara/ai-manager` }]
+            ]
+          },
+          token
+        );
+        return { handled: true, reason: 'ai_mgr_run' };
+      }
+
+      await callTelegramApi(
+        'answerCallbackQuery',
+        { callback_query_id: cq.id, text: '📊 جاري جلب حالة مسير المنتجات...' },
+        token
+      ).catch(() => {});
+      const st = (await fetchContidigitalAiManager()) as {
+        ok?: boolean;
+        error?: string;
+        config?: { enabled?: boolean; intervalHours?: number; profitMarginPercent?: number };
+        lastRun?: {
+          finishedAt?: string;
+          familiesScanned?: number;
+          offersUpdated?: number;
+          offersCreated?: number;
+          descriptionsUpdated?: number;
+          imagesGenerated?: number;
+        } | null;
+      };
+      if (!st.ok) {
+        await sendTelegramText(
+          chatId,
+          `❌ تعذر جلب الحالة: ${escapeTelegramCardHtml(st.error || 'خطأ')}`,
+          undefined,
+          undefined,
+          token
+        );
+        return { handled: true, reason: 'ai_mgr_status_error' };
+      }
+      const cfg = st.config || {};
+      const last = st.lastRun;
+      await sendTelegramText(
+        chatId,
+        [
+          '🤖 <b>حالة مسير المنتجات بالذكاء الاصطناعي</b>',
+          '━━━━━━━━━━━━━━',
+          `⏱ <b>التحديث التلقائي:</b> ${cfg.enabled ? `كل ${cfg.intervalHours ?? 5} ساعات` : 'متوقف'}`,
+          `💹 <b>هامش الربح:</b> +${cfg.profitMarginPercent ?? 40}%`,
+          last
+            ? `📊 <b>آخر تشغيل:</b> ${last.offersUpdated ?? 0} محدث · ${last.offersCreated ?? 0} جديد · ${last.descriptionsUpdated ?? 0} وصف · ${last.imagesGenerated ?? 0} صورة`
+            : '📊 لم يتم التشغيل بعد.',
+        ].join('\n'),
+        undefined,
+        {
+          inline_keyboard: [
+            [{ text: '🔄 تشغيل التحديث الآن', callback_data: 'ai_mgr:run' }],
+            [{ text: '🌐 فتح لوحة مسير المنتجات AI', url: `${siteUrl}/idara/ai-manager` }]
+          ]
+        },
+        token
+      );
+      return { handled: true, reason: 'ai_mgr_status' };
     }
 
     await callTelegramApi('answerCallbackQuery', { callback_query_id: cq.id }, token).catch(() => {});
