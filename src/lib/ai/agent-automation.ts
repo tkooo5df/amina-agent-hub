@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
-import { createAdminVoiceAgent } from '@/lib/ai/admin-voice';
+import {
+  ADMIN_VOICE_LLM_FALLBACKS,
+  createAdminVoiceAgent
+} from '@/lib/ai/admin-voice';
+import { createContidigitalOnlyAgent } from '@/lib/ai/contidigital-agent';
 import { createPublisherOnlyAgent, getStoredPublisherBotConfig } from '@/lib/ai/publisher-agent';
 import { createSocialAnalyticsAgent } from '@/lib/ai/social-analytics-agent';
 import { createSocialPageManagerAgent } from '@/lib/ai/social-page-manager-agent';
@@ -23,6 +26,7 @@ export type ScheduleIntervalPreset =
   | 'manual'
   | 'every_1h'
   | 'every_2h'
+  | 'every_5h'
   | 'every_6h'
   | 'every_12h'
   | 'every_1d'
@@ -105,6 +109,7 @@ export const AGENT_DIRECTORY: AgentDirectoryEntry[] = [
       'Central brain across tourism CRUD, specialist agent delegation, persistent memory, and FBLIVE projects.',
     scopeAr: 'كل المشاريع + منصة السياحة + تلغرام الرئيسي',
     capabilitiesAr: [
+      'تسيير منتجات CONTIDIGITAL كل 5 ساعات (أرخص مورد + ربح 40% + أوصاف 3 لغات + تخمين الصور)',
       'إدارة الإقامات والأنشطة والأطباق والمسارات والحجوزات في GHAEXPLORE',
       'التنسيق وتفويض المهام لوكيل التحليلات ووكيل مسير الصفحات',
       'ذاكرة طويلة المدى وقراءة مهارات SKILL.md',
@@ -177,6 +182,7 @@ export const AGENT_DIRECTORY: AgentDirectoryEntry[] = [
 const PRESET_INTERVAL_MS: Record<Exclude<ScheduleIntervalPreset, 'manual' | 'custom_minutes'>, number> = {
   every_1h: 60 * 60 * 1000,
   every_2h: 2 * 60 * 60 * 1000,
+  every_5h: 5 * 60 * 60 * 1000,
   every_6h: 6 * 60 * 60 * 1000,
   every_12h: 12 * 60 * 60 * 1000,
   every_1d: 24 * 60 * 60 * 1000,
@@ -320,6 +326,26 @@ function createDefaultTasks(nowIso: string): AgentTaskDefinition[] {
       isDefault: true,
       createdAt: nowIso,
       updatedAt: nowIso
+    },
+    {
+      id: 'task_amina_contidigital_products_5h',
+      agentId: 'amina',
+      title: 'مسير منتجات CONTIDIGITAL الذكي — الوكيل AMINE (كل 5 ساعات)',
+      description:
+        'الوكيل AMINE يقارن كل الموردين، يربط أرخص العروض المتوفرة بربح +40%، يحدّث المخزون، يكتب الأوصاف بكل اللغات (AR/FR/EN) مع خاص/عام والمدة، ويخمّن صور المنتجات ويرفع التقرير لتيليغرام.',
+      prompt:
+        'قم الآن بتشغيل مسير المنتجات بالذكاء الاصطناعي لمتجر CONTIDIGITAL عبر أداة contiAiProductManager (action: "run", dryRun: false). تأكد من مقارنة الموردين، ربط أرخص العروض المتاحة بهامش ربح 40%، تحديث المخزون، كتابة الأوصاف باللغات الثلاث وتخمين الصور الناقصة، ثم قدّم ملخصاً منظماً بالنتائج.',
+      workspaceId: 'contidigital',
+      platforms: [],
+      enabled: true,
+      schedulePreset: 'every_5h',
+      nextRunAt: new Date(Date.parse(nowIso) + PRESET_INTERVAL_MS.every_5h).toISOString(),
+      lastRunAt: null,
+      lastStatus: 'idle',
+      notifyTelegram: true,
+      isDefault: true,
+      createdAt: nowIso,
+      updatedAt: nowIso
     }
   ];
 }
@@ -343,6 +369,7 @@ function normalizeTask(raw: Partial<AgentTaskDefinition>, fallbackIso: string): 
       'manual',
       'every_1h',
       'every_2h',
+      'every_5h',
       'every_6h',
       'every_12h',
       'every_1d',
@@ -406,11 +433,18 @@ function normalizeAutomationStore(
   raw: Partial<AgentAutomationStoreData>
 ): AgentAutomationStoreData {
   const base = createInitialAutomationStore();
-  const tasks = Array.isArray(raw.tasks)
+  let tasks = Array.isArray(raw.tasks)
     ? raw.tasks
         .filter((t) => t && typeof t.title === 'string' && typeof t.prompt === 'string')
         .map((t) => normalizeTask(t, base.updatedAt))
     : base.tasks;
+
+  // Ensure new built-in default tasks (like CONTIDIGITAL 5h AI Product Manager) exist
+  for (const defTask of base.tasks) {
+    if (!tasks.some((t) => t.id === defTask.id)) {
+      tasks = [...tasks, defTask];
+    }
+  }
 
   const runLogs = Array.isArray(raw.runLogs)
     ? raw.runLogs.slice(-50)
@@ -775,6 +809,17 @@ export async function runAgentTaskById(
               locale,
               actor,
               defaultWorkspaceId: workspaceId || pubCfg?.defaultWorkspaceId || 'default'
+            }
+          })) as unknown as AgentResultLike;
+        }
+        if (target.agentId === 'amina' && workspaceId === 'contidigital') {
+          const agent = createContidigitalOnlyAgent({ defaultActor: actor, modelId });
+          return (await agent.generate({
+            messages: [{ role: 'user', content: promptToSend }],
+            options: {
+              locale,
+              actor,
+              sessionNote: `Automated Task "${target.title}" (${trigger})`
             }
           })) as unknown as AgentResultLike;
         }
