@@ -135,7 +135,7 @@ Items:
 ${JSON.stringify(items)}
 
 Return JSON: {"decisions": [...]} containing one object per item "idx":
-1. "relevant": false ONLY if this item is NOT actually "${family}" (e.g. wrong product like "ChatGPT Go" when family is "ChatGPT", raw token/credit pools like "API CODEX-10M" or "50M", OTP phone rentals, guide/tutorial, unrelated add-on, SMM views/followers).
+1. "relevant": false ONLY if this item is clearly a completely different unrelated product/brand from "${family}" (do NOT reject test, demo, top-up, social stars/followers/likes/views, OTP rentals, or API credit/token packs if they belong to "${family}"!).
 2. "accessFormat": MUST accurately classify HOW the buyer receives it:
    - "link" = activation link / promo link / redeem link ([LINK], link, promo, sheerid link)
    - "invite" = email invitation / workspace invite / team seat on buyer's email (invite, own email, seat, family invite)
@@ -179,13 +179,12 @@ Return JSON: {"ar": "...", "fr": "...", "en": "...", "shortDescriptionAr": "..."
       if (sampleTitles.length === 0) {
         return NextResponse.json({ ok: true, usedAi: true, families: [] });
       }
-      const prompt = `You are categorizing supplier digital product titles for CONTIDIGITAL (digital subscriptions, AI tools, VPNs, software licenses, streaming, gaming, education).
-Extract ONLY legitimate, distinct consumer digital brands/services to create as store products.
-Strictly IGNORE random junk, test items, balance top-ups, SMM social boosts (Facebook Stars, Instagram Shares/Likes/Followers, TikTok Coins), phone OTP rentals, raw developer API credit keys (like API CODEX), proxy bandwidth packs (MB/GB), or generic spam.
+      const prompt = `You are categorizing supplier digital product titles for CONTIDIGITAL (digital subscriptions, AI tools, VPNs, software licenses, streaming, gaming, education, SMM social packs, OTP rentals, top-ups, and API credit packs).
+Extract ALL legitimate distinct digital products/services from this list to create as store products — INCLUDING social boosts/stars (Facebook Stars, Instagram, TikTok Coins, followers, likes, views, subscribers, comments, shares), OTP/SMS verify rentals, top-up/deposit/balance packs, API CODEX / token packs, test/demo packs, VPNs, AI tools, and subscriptions!
 Rules for clean naming:
-- "family" MUST be ONLY the clean canonical brand/product name WITHOUT durations, sizes, or warranty codes (e.g. "Scribd", "PureVPN", "Picsart", "Adguard VPN", "Norton VPN", "IPVanish VPN", "Proton VPN", "HMA VPN", "Chess.com", "Udemy", "Apple Music", "Runway", "Coursera", "Wispr Flow", "Hotspot Shield", "Windsurf", "Luma AI"). NEVER output "SCRIBD FW", "PureVPN Days", or "Picsart Days".
-- "keyword" MUST be an exact short lowercase substring present inside the supplier titles (e.g. "scribd", "purevpn", "picsart", "adguard", "chess").
-Return up to 30 clean canonical product families.
+- "family" MUST be ONLY the clean canonical brand/product name WITHOUT extra duration or warranty codes (e.g. "Scribd", "PureVPN", "Picsart", "Adguard VPN", "Norton VPN", "IPVanish VPN", "Proton VPN", "HMA VPN", "Chess.com", "Udemy", "Apple Music", "Runway", "Coursera", "Wispr Flow", "Hotspot Shield", "Facebook Stars", "Instagram Services", "TikTok Coins", "OTP Rental", "API CODEX"). NEVER output "SCRIBD FW", "PureVPN Days", or "Picsart Days".
+- "keyword" MUST be an exact short lowercase substring present inside the supplier titles (e.g. "scribd", "purevpn", "picsart", "adguard", "facebook stars", "instagram", "otp", "codex").
+Return up to 35 clean canonical product families.
 Titles: ${JSON.stringify(sampleTitles)}
 Return JSON: {"families": [{"family": "Clean Brand Name", "categorySlug": "streaming|ai-software|education-utilities|iptv", "keyword": "exact lowercase match substring"}]}`;
 

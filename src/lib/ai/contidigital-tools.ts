@@ -644,7 +644,7 @@ export function createContidigitalToolSet(getCtx: () => ContidigitalToolContext)
       inputSchema: z.object({
         action: z.enum(['get', 'update']).default('get'),
         rate: z.number().min(100).max(1000).optional(),
-        recalculateOffersFromUsd: z.boolean().optional().default(false)
+        recalculateOffersFromUsd: z.boolean().optional().default(true)
       }),
       execute: async ({ action, rate, recalculateOffersFromUsd }) => {
         if (action === 'update') {
