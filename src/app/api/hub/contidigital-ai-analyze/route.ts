@@ -5,10 +5,11 @@ import { z } from 'zod';
 import { requireHubAuth } from '@/lib/auth/hub-auth';
 import { timingSafeEqualStr } from '@/lib/security/crypto';
 import { generateAndUploadAiImages } from '@/lib/ai/image-tools';
+import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
 
 export const maxDuration = 60;
 
-const MODELS = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'];
+const MODELS = [...ADMIN_VOICE_LLM_FALLBACKS, 'gemini-flash-latest'];
 
 async function isAuthorizedRequest(req: Request): Promise<boolean> {
   const auth = (req.headers.get('authorization') || '').trim();
