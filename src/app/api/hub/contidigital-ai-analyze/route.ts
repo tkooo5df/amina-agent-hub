@@ -235,9 +235,12 @@ Return JSON: {"ar": "...", "fr": "...", "en": "...", "shortDescriptionAr": "..."
       if (sampleTitles.length === 0) {
         return NextResponse.json({ ok: true, usedAi: true, families: [] });
       }
-      const prompt = `You are categorizing supplier digital product titles for CONTIDIGITAL (digital subscriptions, AI tools, VPNs, software licenses, streaming, gaming, education, SMM social packs, OTP rentals, top-ups, and API credit packs).
-Extract ALL legitimate distinct digital products/services from this list to create as store products — INCLUDING social boosts/stars (Facebook Stars, Instagram, TikTok Coins, followers, likes, views, subscribers, comments, shares), OTP/SMS verify rentals, top-up/deposit/balance packs, VPNs, AI tools, and subscriptions!
-Rules for clean naming & API consolidation:
+      const prompt = `You are categorizing supplier digital product titles for CONTIDIGITAL (a serious, curated digital subscriptions, AI software, VPNs, productivity tools, and streaming storefront).
+Extract ONLY rational, legitimate consumer/pro digital subscriptions & software products (such as Netflix, ChatGPT, Claude, Gemini, Canva, CapCut, Cursor, Figma, Notion, Adobe, Microsoft Office, NordVPN, Surfshark, ExpressVPN, Duolingo, TradingView, Steam, Xbox, IPTV, Qwen, Muse AI, etc.).
+STRICTLY FORBIDDEN — NEVER extract or invent these spam/irrational categories:
+- NEVER extract SMM boosts / social spam ("Facebook Post", "Facebook Stars", "Facebook Followers", "Facebook Reels", "Facebook Group", "Facebook Business Manager", "Clone Facebook", "Instagram Services/Shares/Reacts", "TikTok Likes", "Telegram Channel/Group/Post/Shares", "10K Views", "100K Likes", "Auto Spam"). (Keep ONLY "Telegram" if it is Telegram Premium or Telegram Stars).
+- NEVER extract OTP/SMS/phone rentals or bulk email/account spam ("OTP Rental", "Rent Number", "Rent OTP", "SMS Panel", "Indian Num", "Indian T/G", "Hotmail", "Gmail", "Outlook", "Proxy", "Stock US").
+- NEVER extract physical/food/bank vouchers or scripts ("Discount Coffee", "Swiggy", "MB Bank", "PayPal", "Ads Bot", "Source Of", "F!rebase", "Admin Cavan", "Akash Bundle", "Amazon Free", "Test API").
 - CRITICAL API RULE: NEVER create a separate "API", "API TEST", "API Token", "API <Brand>", or "<Brand> API" family! ALWAYS map every API / token / credit pack directly into its parent brand family:
   • GPT API / OpenAI API / API Codex / Codex Verify -> "ChatGPT"
   • Claude API -> "Claude"
@@ -247,8 +250,8 @@ Rules for clean naming & API consolidation:
   • Muse API -> "Muse AI"
   • ElevenLabs API -> "ElevenLabs"
   • Any "<Brand> API" -> "<Brand>"!
-- "family" MUST be ONLY the clean canonical brand/product name WITHOUT extra duration, API, or warranty codes (e.g. "Scribd", "PureVPN", "Picsart", "Qwen", "ChatGPT", "Claude", "Muse AI", "Facebook Stars", "Instagram Services", "TikTok Coins", "OTP Rental"). NEVER output "SCRIBD FW", "PureVPN Days", "API CODEX", or "API Qwen".
-- "keyword" MUST be an exact short lowercase substring present inside the supplier titles (e.g. "scribd", "purevpn", "qwen", "codex", "facebook stars").
+- "family" MUST be ONLY the clean canonical brand/product name WITHOUT extra duration, API, or warranty codes.
+- "keyword" MUST be an exact short lowercase substring present inside the supplier titles.
 Return up to 35 clean canonical product families.
 Titles: ${JSON.stringify(sampleTitles)}
 Return JSON: {"families": [{"family": "Clean Brand Name", "categorySlug": "streaming|ai-software|education-utilities|iptv", "keyword": "exact lowercase match substring"}]}`;
