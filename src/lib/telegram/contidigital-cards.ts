@@ -26,6 +26,12 @@ export interface SupplierExternalOffer {
   supplierBotUrl?: string | null;
   externalId?: string;
   name?: string;
+  accessFormat?: string;
+  accessFormatLabel?: string;
+  accountType?: string;
+  offerType?: string;
+  duration?: string;
+  warranty?: string;
   costUsd?: number | null;
   liveCostDzd?: number;
   suggestedSellDzd?: number;
@@ -331,16 +337,23 @@ export function buildContidigitalSupplierCard(
         '<blockquote>⚠️ <b>لا توجد نتائج مطابقة من الموردين حالياً.</b>\nجرّب تبويب <b>🤖 بوتات الموردين</b> أو <b>📦 عروض المتجر</b>.</blockquote>',
       );
     } else {
-      for (const [idx, deal] of sourceDeals.slice(0, 6).entries()) {
+      for (const [idx, deal] of sourceDeals.slice(0, 10).entries()) {
         const badge = resolveRankBadge(idx);
         const name = escapeTelegramCardHtml(deal.name || 'عرض بدون اسم');
         const extId = escapeTelegramCardHtml(deal.externalId || '—');
+        const metaParts = [deal.offerType, deal.accessFormatLabel, deal.duration]
+          .filter(Boolean)
+          .map((x) => escapeTelegramCardHtml(String(x)));
+        const metaLine = metaParts.length > 0 ? `📂 ${metaParts.join(' · ')}` : '';
         blocks.push(
           [
             `<blockquote>${badge} <b>${name}</b>`,
+            metaLine,
             `💵 <b>${formatDzd(deal.liveCostDzd)}</b> (<code>${formatUsd(deal.costUsd)}</code>)  ·  بيع: <b>${formatDzd(deal.suggestedSellDzd)}</b>  ·  📦 <code>${formatStockAr(deal.stock)}</code>`,
             `${formatSupplierBadge(deal)}  ·  🆔 <code>${extId}</code></blockquote>`,
-          ].join('\n'),
+          ]
+            .filter(Boolean)
+            .join('\n'),
         );
       }
 

@@ -202,10 +202,9 @@ Return JSON: {"decisions": [...]} containing one object per item "idx":
 5. "durationDays": Canonical integer (28-31d / 1m -> 30, 90d / 3m -> 90, 180d / 6m -> 180, 350-366d / 12m / 1y / 1Y -> 365, 2 Años / 2y -> 730, 3y / 3 years -> 1095, 7d / 1w -> 7, lifetime -> 3650). Watch carefully for "1Y", "3y", "2 Años"!
 6. "durationAr", "durationFr", "durationEn": e.g. "شهر واحد" / "1 mois" / "1 month", "سنة كاملة" / "1 an" / "1 year", "3 سنوات" / "3 ans" / "3 years".
 7. "warrantyAr", "warrantyFr", "warrantyEn": Parse exact warranty from title + description ("29 Day Warranty" -> "ضمان 29 يوم", "28-Day" -> "ضمان 28 يوم", "[NW]" / "Non warranty" -> "بدون ضمان (فحص عند التسليم)", "[FW]" / "full warranty" -> "ضمان كامل المدة (<durationAr>)").
-8. "keepForCustomer": Strict deduplication & curation!
-   - Aim for 1–6 clean, genuinely distinct offers (standard durations 30d/90d/180d/365d/730d/1095d).
-   - NEVER keep two listings that share the exact same accessFormat + accountType + durationDays unless their plan tiers genuinely differ (e.g. ChatGPT Plus vs Pro vs API ($10) vs API ($100)); for identical plan + duration + format, mark ONLY the cheapest reliable/warranted one as keepForCustomer: true and mark redundant/overpriced duplicates as false!
-   - If the listing is an API credit/token/key pack (e.g. GPT API, Codex API, Claude API, Qwen API, Grok API, Muse API), preserve qualityTier as "API ($10)" / "API (10M Credits)" / "API" so it stays cleanly grouped inside the parent brand family without colliding with Plus/Pro subscriptions!
+8. "keepForCustomer": Strict deduplication without hiding distinct durations or plans!
+   - Keep ALL genuinely distinct offers across durations (7D, 1M, 3M, 6M, 1Y, 2Y, 3Y, Lifetime), quality/plan tiers (Trial, Edu, Go, Standard, Plus, Pro, Ultra, Business, API quotas), and access formats (Private, Shared, Family, Link, Invite, Upgrade, Key) — up to 20 offers!
+   - NEVER hide a valid 6M, 1Y, Pro, Ultra, or Business tier just because cheaper 1M offers exist; mark ONLY true overpriced duplicates sharing the exact same accessFormat + accountType + qualityTier + durationDays as keepForCustomer: false, and keep Trial / Edu separated from paid Plus / Pro / Premium.
    - Exclude raw cookies when real links or accounts exist for the same duration.`;
 
       const { data, model } = await runGeminiJson(prompt, AnalyzeOffersResponseSchema);
