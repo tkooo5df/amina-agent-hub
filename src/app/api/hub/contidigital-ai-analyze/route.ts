@@ -195,7 +195,8 @@ Return JSON: {"decisions": [...]} containing one object per item "idx":
 7. "warrantyAr", "warrantyFr", "warrantyEn": Parse exact warranty from title + description ("29 Day Warranty" -> "ضمان 29 يوم", "28-Day" -> "ضمان 28 يوم", "[NW]" / "Non warranty" -> "بدون ضمان (فحص عند التسليم)", "[FW]" / "full warranty" -> "ضمان كامل المدة (<durationAr>)").
 8. "keepForCustomer": Strict deduplication & curation!
    - Aim for 1–6 clean, genuinely distinct offers (standard durations 30d/90d/180d/365d/730d/1095d).
-   - NEVER keep two listings that share the exact same accessFormat + accountType + durationDays unless their plan tiers genuinely differ (e.g. ChatGPT Plus vs Pro); for identical plan + duration + format, mark ONLY the cheapest reliable/warranted one as keepForCustomer: true and mark redundant/overpriced duplicates as false!
+   - NEVER keep two listings that share the exact same accessFormat + accountType + durationDays unless their plan tiers genuinely differ (e.g. ChatGPT Plus vs Pro vs API ($10) vs API ($100)); for identical plan + duration + format, mark ONLY the cheapest reliable/warranted one as keepForCustomer: true and mark redundant/overpriced duplicates as false!
+   - If the listing is an API credit/token/key pack (e.g. GPT API, Codex API, Claude API, Qwen API, Grok API, Muse API), preserve qualityTier as "API ($10)" / "API (10M Credits)" / "API" so it stays cleanly grouped inside the parent brand family without colliding with Plus/Pro subscriptions!
    - Exclude raw cookies when real links or accounts exist for the same duration.`;
 
       const { data, model } = await runGeminiJson(prompt, AnalyzeOffersResponseSchema);
@@ -206,13 +207,22 @@ Return JSON: {"decisions": [...]} containing one object per item "idx":
       const family = String(body.family || '').trim();
       const productName = String(body.productName || family).trim();
       const variants = Array.isArray(body.variants) ? body.variants.slice(0, 8) : [];
+      const supplierDescriptions = Array.isArray(body.supplierDescriptions) ? body.supplierDescriptions.slice(0, 6) : [];
+      const supplierTitles = Array.isArray(body.supplierTitles) ? body.supplierTitles.slice(0, 10) : [];
 
-      const prompt = `Write clean, persuasive e-commerce descriptions in THREE languages (Arabic, French, English) for digital product "${productName}" (family: "${family}") sold on CONTIDIGITAL (Algeria + worldwide).
+      const prompt = `You are a senior e-commerce copywriter for CONTIDIGITAL (Algeria + worldwide).
+First, STUDY the supplier descriptions and supplier titles below for "${productName}" (family: "${family}") to understand what this exact service/subscription/API provides, any usage rules, device limits, API credits/quotas, and delivery steps.
+Then REWRITE a UNIQUE, fresh, natural product description in THREE languages (Arabic, French, English) tailored specifically to "${productName}".
+
 Curated customer offers: ${JSON.stringify(variants)}
-Rules:
-- Clearly state the activation/delivery format for the offers (e.g., جاهز حساب خاص/مشترك، رابط تفعيل، دعوة على إيميلك، مفتاح تفعيل، أو تفعيل على حسابك — and accurate FR/EN equivalents).
-- Explicitly state the EXACT WARRANTY duration (الضمان كم سيكون / Garantie / Warranty) in ALL THREE languages.
-- Mention durations, starting DZD price if provided, fast delivery, and payment methods (BaridiMob, Edahabia/CIB, CCP, Binance Pay / USDT).
+Supplier descriptions to study & rewrite: ${JSON.stringify(supplierDescriptions)}
+Supplier titles: ${JSON.stringify(supplierTitles)}
+
+Strict Rules:
+- FORBIDDEN: Do NOT reuse any generic boilerplate intro across products (NEVER write "احصل على اشتراك ... الرسمي بتسليم سريع وضمان موثوق"). Every product MUST open with a bespoke sentence explaining what "${productName}" actually does and who it is for, incorporating concrete details studied from the supplier descriptions/titles!
+- Explain the exact delivery/activation format (ready account, link, email invite, license key, upgrade on account, API credits/key, or cookies) and account type (Private / Shared / Family).
+- Include any important supplier rules or specs (e.g., API credit quota, device limits, no password change for shared profiles, instant vs manual activation).
+- Explicitly state the EXACT WARRANTY duration in ALL THREE languages (AR / FR / EN) and mention available payments (BaridiMob, Edahabia/CIB, CCP, Binance Pay / USDT).
 - Keep each language concise (4-6 crisp bullet lines, NO markdown tables, NO hashtags).
 Return JSON: {"ar": "...", "fr": "...", "en": "...", "shortDescriptionAr": "...", "seoTitle": "...", "seoDescription": "...", "tags": ["..."]}`;
 
@@ -226,10 +236,19 @@ Return JSON: {"ar": "...", "fr": "...", "en": "...", "shortDescriptionAr": "..."
         return NextResponse.json({ ok: true, usedAi: true, families: [] });
       }
       const prompt = `You are categorizing supplier digital product titles for CONTIDIGITAL (digital subscriptions, AI tools, VPNs, software licenses, streaming, gaming, education, SMM social packs, OTP rentals, top-ups, and API credit packs).
-Extract ALL legitimate distinct digital products/services from this list to create as store products — INCLUDING social boosts/stars (Facebook Stars, Instagram, TikTok Coins, followers, likes, views, subscribers, comments, shares), OTP/SMS verify rentals, top-up/deposit/balance packs, API CODEX / token packs, test/demo packs, VPNs, AI tools, and subscriptions!
-Rules for clean naming:
-- "family" MUST be ONLY the clean canonical brand/product name WITHOUT extra duration or warranty codes (e.g. "Scribd", "PureVPN", "Picsart", "Adguard VPN", "Norton VPN", "IPVanish VPN", "Proton VPN", "HMA VPN", "Chess.com", "Udemy", "Apple Music", "Runway", "Coursera", "Wispr Flow", "Hotspot Shield", "Facebook Stars", "Instagram Services", "TikTok Coins", "OTP Rental", "API CODEX"). NEVER output "SCRIBD FW", "PureVPN Days", or "Picsart Days".
-- "keyword" MUST be an exact short lowercase substring present inside the supplier titles (e.g. "scribd", "purevpn", "picsart", "adguard", "facebook stars", "instagram", "otp", "codex").
+Extract ALL legitimate distinct digital products/services from this list to create as store products — INCLUDING social boosts/stars (Facebook Stars, Instagram, TikTok Coins, followers, likes, views, subscribers, comments, shares), OTP/SMS verify rentals, top-up/deposit/balance packs, VPNs, AI tools, and subscriptions!
+Rules for clean naming & API consolidation:
+- CRITICAL API RULE: NEVER create a separate "API", "API TEST", "API Token", "API <Brand>", or "<Brand> API" family! ALWAYS map every API / token / credit pack directly into its parent brand family:
+  • GPT API / OpenAI API / API Codex / Codex Verify -> "ChatGPT"
+  • Claude API -> "Claude"
+  • Gemini API / Google AI API -> "Gemini"
+  • Grok API / xAI API -> "SuperGrok"
+  • Qwen API / API Qwen -> "Qwen"
+  • Muse API -> "Muse AI"
+  • ElevenLabs API -> "ElevenLabs"
+  • Any "<Brand> API" -> "<Brand>"!
+- "family" MUST be ONLY the clean canonical brand/product name WITHOUT extra duration, API, or warranty codes (e.g. "Scribd", "PureVPN", "Picsart", "Qwen", "ChatGPT", "Claude", "Muse AI", "Facebook Stars", "Instagram Services", "TikTok Coins", "OTP Rental"). NEVER output "SCRIBD FW", "PureVPN Days", "API CODEX", or "API Qwen".
+- "keyword" MUST be an exact short lowercase substring present inside the supplier titles (e.g. "scribd", "purevpn", "qwen", "codex", "facebook stars").
 Return up to 35 clean canonical product families.
 Titles: ${JSON.stringify(sampleTitles)}
 Return JSON: {"families": [{"family": "Clean Brand Name", "categorySlug": "streaming|ai-software|education-utilities|iptv", "keyword": "exact lowercase match substring"}]}`;
@@ -245,8 +264,8 @@ Return JSON: {"families": [{"family": "Clean Brand Name", "categorySlug": "strea
       }
       const prompt = `You are the Senior Store Catalog Architect for CONTIDIGITAL (digital subscriptions & software store).
 Analyze the entire store product catalog below and fix TWO problems:
-1. "merges": Find groups of 2+ product rows that represent the SAME brand/family despite messy or slightly different names (for example: "Love Pdf" + "iLovePDF" -> "iLovePDF"; "Muse Ai" + "Buff Muse" + "MUSE.AI BILLION" -> "Muse AI"; "ChatGPT" + "ChatGPT GOOGLEMAIL" -> "ChatGPT"; "Adobe CC" + "Adobe Creative Cloud"; "Canva" + "Canva Pro"; "Grok" + "SuperGrok"). Include EVERY exact product id in "productIds". NEVER merge genuinely distinct brands!
-2. "renames": For any remaining single product whose name/family/slug has ugly noise (all-caps spam, durations like "PureVPN 7-Day", suffixes like "SNAPCHAT PLUS GIFT PRIVATE", "SCRIBD", "ZOOM", "FW", "-2" duplicate slugs, or wrong category), return clean canonical naming ("PureVPN", "Snapchat+", "Scribd", "Zoom") and clean categorySlug.
+1. "merges": Find groups of 2+ product rows that represent the SAME brand/family despite messy or slightly different names, AND strictly merge every API product into its parent brand (for example: "API GPT" + "API CODEX" + "Codex Api" + "ChatGPT" -> "ChatGPT"; "Muse API" + "Muse AI" -> "Muse AI"; "API Qwen" + "Qwen API" -> "Qwen"; "Claude API" + "Claude" -> "Claude"; "Love Pdf" + "iLovePDF" -> "iLovePDF"; "Adobe CC" + "Adobe Creative Cloud"; "Canva" + "Canva Pro"; "Grok" + "SuperGrok"). Include EVERY exact product id in "productIds". NEVER merge genuinely distinct brands!
+2. "renames": For any remaining single product whose name/family/slug has ugly noise (all-caps spam, trailing/leading "API", durations like "PureVPN 7-Day", suffixes like "SNAPCHAT PLUS GIFT PRIVATE", "FW", "-2" duplicate slugs, or wrong category), return clean canonical naming ("Qwen", "PureVPN", "Snapchat+", "Scribd", "Zoom") and clean categorySlug.
 Catalog: ${JSON.stringify(productsList)}
 Return JSON: {"merges": [...], "renames": [...]}`;
 
