@@ -165,28 +165,36 @@ export async function POST(req: Request) {
       }
 
       const prompt = `You are a senior digital-products e-commerce analyst for CONTIDIGITAL (an Algerian & global digital subscriptions store).
-Analyze ALL supplier items below for product family "${family}". Understand what each listing REALLY is and differentiate them cleanly for buyers:
+Analyze EVERY supplier item below for product family "${family}" by CAREFULLY READING BOTH "title" AND "description"!
 
 Items:
 ${JSON.stringify(items)}
 
 Return JSON: {"decisions": [...]} containing one object per item "idx":
-1. "relevant": false ONLY if this item is clearly a completely different unrelated product/brand from "${family}" (do NOT reject test, demo, top-up, social stars/followers/likes/views, OTP rentals, or API credit/token packs if they belong to "${family}"!).
-2. "accessFormat": MUST accurately classify HOW the buyer receives it:
-   - "link" = activation link / promo link / redeem link ([LINK], link, promo, sheerid link)
-   - "invite" = email invitation / workspace invite / team seat on buyer's email (invite, own email, seat, family invite)
+1. "relevant":
+   - Set false if this item is a DIFFERENT product/brand from "${family}".
+   - CRITICAL: Set false (AND keepForCustomer: false) if "description" or "title" indicates an EMPTY / UNSUBSCRIBED / NO-PLAN account (e.g., "with no membership or plan", "asks for payment on login", "no active plan", "empty account") when selling an active "${family}" subscription! Do NOT reject paid top-ups/stars/OTP/API credits if they are the actual requested product.
+2. "accessFormat": MUST accurately classify HOW the buyer receives it based on BOTH title AND description:
+   - "link" = activation/login/access link (e.g. description says "Receive an automatic/automated login link", "[LINK]", promo link, sheerid link)
+   - "invite" = email invitation / workspace team seat on buyer's email (ONLY for products that genuinely have team/family email invites like ChatGPT Team, Canva, Figma, Notion, Spotify Family! CRITICAL: Streaming services like Netflix, Disney+, Crunchyroll, Prime Video, HBO, IPTV do NOT have team/workspace email invites — NEVER mark a Netflix listing as "invite"! If a Netflix listing mentions "own email", check description: if it's a no-membership account reject it; otherwise it is "account" or "upgrade").
    - "key" = license key / product key / code / voucher / serial ([KEY], cdk, code, voucher)
-   - "upgrade" = activation/upgrade directly on buyer's existing account
-   - "cookies" = browser cookies JSON/session file
-   - "account" = pre-made login account credentials (email:pass, slot, profile, reposada)
-3. "accountType": "Private" (dedicated/own/link/key/invite personal), "Shared" (1 profile/screen/shared slot/cookies), or "Family" (family plan/family invite).
-4. "qualityTier": Clean canonical tier name so identical tiers merge across suppliers! Examples: "4K UHD" (merge Ultra/4K/UHD), "Premium", "Plus", "Pro", "Team", "Business", "Standard", "Ultra". Keep it 1-2 words max.
-5. "durationDays": Canonical standard duration integer! Normalize 28-31 days / 1 month -> 30, 350-366 days / 12 months / 1 year -> 365, 90d / 3m -> 90, 180d / 6m -> 180, 7d / 1w -> 7, lifetime -> 3650.
-6. "durationAr", "durationFr", "durationEn": e.g. "شهر واحد" / "1 mois" / "1 month", "3 أشهر" / "3 mois" / "3 months", "سنة كاملة" / "1 an" / "1 year", "7 أيام" / "7 jours" / "7 days".
-7. "warrantyAr", "warrantyFr", "warrantyEn": Explicit warranty period! Parse explicit warranty if mentioned (e.g. "29 Day Warranty" -> "ضمان 29 يوم" / "Garantie 29 jours" / "29-day warranty"; "[NW]" / "No warranty" -> "بدون ضمان (فحص عند التسليم)" / "Sans garantie (vérification à la livraison)" / "No warranty (check upon delivery)"; "[FW]" / "full warranty" -> "ضمان كامل المدة (شهر واحد)" matching duration). If not stated, use "ضمان كامل المدة (<durationAr>)" unless it's cookies/trial where warranty should clearly reflect duration or verification.
-8. "keepForCustomer": IMPORTANT curation rule! The customer storefront must NOT show 15 messy/duplicate supplier variants!
-   - Set true ONLY for clean, reliable, commercially distinct offers a store customer should actually see (aim for the best 1–6 distinct variants per product: standard durations like 30d/90d/180d/365d, or 7d only if no 30d exists).
-   - Set false for: cookies when real accounts/links/invites exist for the same duration; odd/messy durations (e.g. 5d, 14d, 21d random) when standard 30d/90d exist; suspicious/no-warranty/cracked duplicates when warranted equivalents exist; redundant overlapping plans that would clutter the product page.`;
+   - "upgrade" = activation/renewal/upgrade directly on buyer's existing active account
+   - "cookies" = browser cookies JSON/session file (when it's raw cookies without link/account access)
+   - "account" = ready-made login account or profile credentials
+3. "accountType":
+   - CRITICAL DESCRIPTION CHECK: If title OR description says "slot", "1 profile", "private slot", "single profile", "pin code", "use 1 device", "use only one device", or "do not change password" (even if the word "Private" appears before "slot"!) -> set "Shared" (it is 1 shared profile slot on an account, NOT a full dedicated account!).
+   - Set "Family" ONLY when description says "Family plan" / "5 profiles" / "5 users".
+   - Set "Private" ONLY for full dedicated single-buyer accounts/admin access/links/keys/upgrades/invites.
+4. "qualityTier": CRITICAL DEDUPLICATION RULE! Never split identical plans into duplicate offers!
+   - For Netflix and streaming services: "Premium", "4K", "4K UHD", "Ultra HD" are ALL the SAME plan -> ALWAYS output "4K UHD" (for Netflix) or "Premium" (for other streaming), unless it explicitly says "Standard" or "Basic"! NEVER output both "Premium" and "4K UHD" for the same duration & accessFormat!
+   - Keep qualityTier short (1-2 words max): "4K UHD", "Premium", "Plus", "Pro", "Business", "Standard", "Ultra".
+5. "durationDays": Canonical integer (28-31d / 1m -> 30, 90d / 3m -> 90, 180d / 6m -> 180, 350-366d / 12m / 1y -> 365, 7d / 1w -> 7, lifetime -> 3650).
+6. "durationAr", "durationFr", "durationEn": e.g. "شهر واحد" / "1 mois" / "1 month", "3 أشهر" / "3 mois" / "3 months".
+7. "warrantyAr", "warrantyFr", "warrantyEn": Parse exact warranty from title + description ("29 Day Warranty" -> "ضمان 29 يوم", "28-Day" -> "ضمان 28 يوم", "[NW]" / "Non warranty" -> "بدون ضمان (فحص عند التسليم)", "[FW]" / "full warranty" -> "ضمان كامل المدة (<durationAr>)").
+8. "keepForCustomer": Strict deduplication & curation!
+   - Aim for 1–6 clean, genuinely distinct offers (standard durations 30d/90d/180d/365d).
+   - NEVER keep two listings that share the exact same accessFormat + accountType + durationDays unless their plan tiers genuinely differ (e.g. ChatGPT Plus vs Pro); for identical plan + duration + format, mark ONLY the cheapest reliable/warranted one as keepForCustomer: true and mark redundant/overpriced duplicates as false!
+   - Exclude raw cookies when real links or accounts exist for the same duration.`;
 
       const { data, model } = await runGeminiJson(prompt, AnalyzeOffersResponseSchema);
       return NextResponse.json({ ok: true, usedAi: true, model, ...data });
