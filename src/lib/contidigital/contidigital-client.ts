@@ -334,9 +334,69 @@ export async function fetchContidigitalAiManager() {
 }
 
 export async function mutateContidigitalAiManager(payload: Record<string, unknown>) {
-  return contidigitalRequest('/ai-manager', {
-    method: 'POST',
-    body: payload,
-    timeoutMs: 60000
-  });
+  const action = String(payload.action || 'run');
+  const hasExplicitBatch = payload.batchOffset !== undefined || payload.batchLimit !== undefined;
+  const hasFamily = typeof payload.family === 'string' && payload.family.trim().length > 0;
+
+  if (action !== 'run' || hasFamily || hasExplicitBatch) {
+    return contidigitalRequest('/ai-manager', {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 55000
+    });
+  }
+
+  // Full catalog run: step through batched slices so CONTIDIGITAL serverless never exceeds 60s
+  const t0 = Date.now();
+  let offset = 0;
+  let hasMore = true;
+  let batches = 0;
+  let mergedRun: Record<string, any> | null = null;
+
+  while (hasMore && Date.now() - t0 < 95000 && batches < 20) {
+    batches += 1;
+    const res = (await contidigitalRequest('/ai-manager', {
+      method: 'POST',
+      body: { ...payload, batchOffset: offset, batchLimit: 25 },
+      timeoutMs: 55000
+    })) as { ok?: boolean; run?: Record<string, any>; error?: string };
+
+    if (!res?.ok || !res.run) {
+      if (mergedRun) break;
+      return res;
+    }
+
+    const r = res.run;
+    if (!mergedRun) {
+      mergedRun = { ...r, items: Array.isArray(r.items) ? r.items.slice(0, 60) : [] };
+    } else {
+      mergedRun.finishedAt = r.finishedAt;
+      mergedRun.durationMs = Number(mergedRun.durationMs || 0) + Number(r.durationMs || 0);
+      mergedRun.familiesScanned = Number(mergedRun.familiesScanned || 0) + Number(r.familiesScanned || 0);
+      mergedRun.offersUpdated = Number(mergedRun.offersUpdated || 0) + Number(r.offersUpdated || 0);
+      mergedRun.offersCreated = Number(mergedRun.offersCreated || 0) + Number(r.offersCreated || 0);
+      mergedRun.offersOutOfStock = Number(mergedRun.offersOutOfStock || 0) + Number(r.offersOutOfStock || 0);
+      mergedRun.descriptionsUpdated = Number(mergedRun.descriptionsUpdated || 0) + Number(r.descriptionsUpdated || 0);
+      mergedRun.imagesGenerated = Number(mergedRun.imagesGenerated || 0) + Number(r.imagesGenerated || 0);
+      mergedRun.productsCreated = Number(mergedRun.productsCreated || 0) + Number(r.productsCreated || 0);
+      mergedRun.errorsCount = Number(mergedRun.errorsCount || 0) + Number(r.errorsCount || 0);
+      if (r.organizeSummary) mergedRun.organizeSummary = r.organizeSummary;
+      if (Array.isArray(r.items)) {
+        mergedRun.items = [...(mergedRun.items || []), ...r.items].slice(0, 80);
+      }
+    }
+
+    hasMore = Boolean(r.hasMore && r.nextOffset !== null && r.nextOffset !== undefined);
+    if (hasMore) {
+      offset = Number(r.nextOffset);
+    }
+  }
+
+  return {
+    ok: true,
+    batches,
+    partial: hasMore,
+    nextOffset: hasMore ? offset : null,
+    run: mergedRun
+  };
 }
