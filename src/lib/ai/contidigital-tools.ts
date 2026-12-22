@@ -692,10 +692,10 @@ export function createContidigitalToolSet(getCtx: () => ContidigitalToolContext)
 
     contiAiProductManager: tool({
       description:
-        'Manage CONTIDIGITAL AI Product Manager: check auto-sync status/schedule (every 5h), compare supplier prices for a family (e.g. Netflix, ChatGPT, Gemini), run automatic price/stock sync (+40% profit margin, cheapest supplier binding, auto-discover & auto-create missing supplier families matching filter, explicit warranty duration, AR/FR/EN descriptions, Private/Shared/Family account types & durations, and AI product image guessing via the official prompt), or update settings.',
+        'Manage CONTIDIGITAL AI Product Manager: check auto-sync status/schedule (every 5h), compare supplier prices for a family (e.g. Netflix, ChatGPT, Gemini), run automatic price/stock sync (+60% default profit margin, cheapest supplier binding, auto-discover & auto-create missing supplier families matching filter, explicit warranty duration, AR/FR/EN descriptions, Private/Shared/Family account types & durations, offer ordering by duration and Private/Shared, and AI product image guessing via the official prompt), or update settings / apply margin to all site prices.',
       inputSchema: z.object({
         action: z
-          .enum(['status', 'preview_family', 'run', 'update_config', 'generate_image', 'organize_store'])
+          .enum(['status', 'preview_family', 'run', 'update_config', 'apply_margin', 'generate_image', 'organize_store'])
           .default('status'),
         family: z.string().optional().describe('Optional target family name like Netflix, ChatGPT, Gemini, Canva Pro'),
         onlyMissing: z.boolean().optional().default(false),
@@ -704,6 +704,7 @@ export function createContidigitalToolSet(getCtx: () => ContidigitalToolContext)
         forceImages: z.boolean().optional().default(false),
         batchOffset: z.number().int().min(0).optional(),
         batchLimit: z.number().int().min(1).max(60).optional(),
+        marginPercent: z.number().min(0).max(500).optional(),
         productId: z.string().uuid().optional(),
         productName: z.string().optional(),
         brand: z.string().optional(),
@@ -738,6 +739,7 @@ export function createContidigitalToolSet(getCtx: () => ContidigitalToolContext)
           forceImages: params.forceImages,
           batchOffset: params.batchOffset,
           batchLimit: params.batchLimit,
+          marginPercent: params.marginPercent,
           productId: params.productId,
           productName: params.productName,
           brand: params.brand,

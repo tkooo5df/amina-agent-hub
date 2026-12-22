@@ -203,8 +203,9 @@ Return JSON: {"decisions": [...]} containing one object per item "idx":
 5. "durationDays": Canonical integer (28-31d / 1m -> 30, 90d / 3m -> 90, 180d / 6m -> 180, 350-366d / 12m / 1y / 1Y -> 365, 2 Años / 2y -> 730, 3y / 3 years -> 1095, 7d / 1w -> 7, lifetime -> 3650). Watch carefully for "1Y", "3y", "2 Años"!
 6. "durationAr", "durationFr", "durationEn": e.g. "شهر واحد" / "1 mois" / "1 month", "سنة كاملة" / "1 an" / "1 year", "3 سنوات" / "3 ans" / "3 years".
 7. "warrantyAr", "warrantyFr", "warrantyEn": Parse exact warranty from title + description ("29 Day Warranty" -> "ضمان 29 يوم", "28-Day" -> "ضمان 28 يوم", "[NW]" / "Non warranty" -> "بدون ضمان (فحص عند التسليم)", "[FW]" / "full warranty" -> "ضمان كامل المدة (<durationAr>)").
-8. "keepForCustomer": Strict deduplication without hiding distinct durations or plans!
+8. "keepForCustomer": Strict deduplication & clean organization without hiding distinct durations or plans!
    - Keep ALL genuinely distinct offers across durations (7D, 1M, 3M, 6M, 1Y, 2Y, 3Y, Lifetime), quality/plan tiers (Trial, Edu, Go, Standard, Plus, Pro, Ultra, Business, API quotas), and access formats (Private, Shared, Family, Link, Invite, Upgrade, Key) — up to 20 offers!
+   - Organize & classify consistently so the storefront can sort cleanly by Duration ascending (1D -> 7D -> 1M -> 3M -> 6M -> 1Y -> 2Y -> 3Y -> Lifetime) AND Account Privacy (Private -> Family -> Shared): NEVER confuse "Shared" vs "Private" or mix duration days!
    - NEVER hide a valid 6M, 1Y, Pro, Ultra, or Business tier just because cheaper 1M offers exist; mark ONLY true overpriced duplicates sharing the exact same accessFormat + accountType + qualityTier + durationDays as keepForCustomer: false, and keep Trial / Edu separated from paid Plus / Pro / Premium.
    - Exclude raw cookies when real links or accounts exist for the same duration.`;
 
@@ -279,6 +280,7 @@ Return JSON: {"families": [{"family": "Clean Brand Name", "categorySlug": "strea
 Analyze the entire store product catalog below and fix TWO problems:
 1. "merges": Find groups of 2+ product rows that represent the SAME brand/family despite messy or slightly different names, AND strictly merge every API product into its parent brand (for example: "API GPT" + "API CODEX" + "Codex Api" + "ChatGPT" -> "ChatGPT"; "Muse API" + "Muse AI" -> "Muse AI"; "API Qwen" + "Qwen API" -> "Qwen"; "Claude API" + "Claude" -> "Claude"; "Love Pdf" + "iLovePDF" -> "iLovePDF"; "Adobe CC" + "Adobe Creative Cloud"; "Canva" + "Canva Pro"; "Grok" + "SuperGrok"). Include EVERY exact product id in "productIds". NEVER merge genuinely distinct brands!
 2. "renames": For any remaining single product whose name/family/slug has ugly noise (all-caps spam, trailing/leading "API", durations like "PureVPN 7-Day", suffixes like "SNAPCHAT PLUS GIFT PRIVATE", "FW", "-2" duplicate slugs, or wrong category), return clean canonical naming ("Qwen", "PureVPN", "Snapchat+", "Scribd", "Zoom") and clean categorySlug.
+Note: The store catalog will also automatically organize all offers inside each product by Duration ascending (1D -> 1M -> 1Y -> Lifetime) and Account Type (Private -> Family -> Shared).
 Catalog: ${JSON.stringify(productsList)}
 Return JSON: {"merges": [...], "renames": [...]}`;
 
