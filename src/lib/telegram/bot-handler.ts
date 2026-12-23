@@ -47,7 +47,8 @@ import {
   mutateContidigitalAiManager,
   mutateContidigitalOrder,
   readContidigitalChat,
-  searchContidigitalSuppliers
+  searchContidigitalSuppliers,
+  searchContidigitalZeroAi
 } from '@/lib/contidigital/contidigital-client';
 import {
   buildContidigitalProductCard,
@@ -168,7 +169,7 @@ export function getDefaultBotProfile(): TelegramBotProfile {
       '📊 <b>المحاسبة والإعلانات:</b> تقارير الأرباح، أداء الموظفين، وحملات فيسبوك',
       '👥 <b>الموظفون وسعر الصرف:</b> إضافة موظفين وصلاحياتهم وتحديث سعر الصرف',
       '',
-      '⚙️ <b>الأوامر السريعة:</b> <code>/usage</code> الاستهلاك · <code>/voice</code> الصوت/النص · <code>/reset</code> جلسة جديدة'
+      '⚙️ <b>الأوامر السريعة:</b> <code>/search</code> بحث الموردين (بدون AI) · <code>/usage</code> الاستهلاك · <code>/voice</code> الصوت/النص · <code>/reset</code> جلسة جديدة'
     ].join('\n')
   };
 }
@@ -1548,6 +1549,67 @@ export async function handleTelegramUpdate(
     await hydrateAiUsageFromDb();
 
     const data = (cq.data || '').trim();
+    if (data === 'noop') {
+      await callTelegramApi('answerCallbackQuery', { callback_query_id: cq.id }, token).catch(() => {});
+      return { handled: true, reason: 'noop' };
+    }
+
+    if (data.startsWith('gsearch:')) {
+      if (profile.agentMode !== 'contidigital_only') {
+        await callTelegramApi(
+          'answerCallbackQuery',
+          { callback_query_id: cq.id, text: 'مخصص لمتجر CONTIDIGITAL فقط.' },
+          token
+        ).catch(() => {});
+        return { handled: false, reason: 'gsearch_wrong_bot' };
+      }
+
+      await callTelegramApi(
+        'answerCallbackQuery',
+        {
+          callback_query_id: cq.id,
+          text: data === 'gsearch:panel' ? 'لوحة البحث السريع...' : '🔍 جاري البحث في الموردين (بدون AI)...'
+        },
+        token
+      ).catch(() => {});
+
+      const res = await searchContidigitalZeroAi({ callbackData: data });
+      if (!res.ok || !res.text) {
+        await sendTelegramText(
+          chatId,
+          `❌ تعذر إتمام البحث الشامل: ${escapeTelegramCardHtml(res.error || 'خطأ غير معروف')}`,
+          undefined,
+          undefined,
+          token
+        );
+        return { handled: true, reason: 'gsearch_error' };
+      }
+
+      const replyMarkup = res.reply_markup as unknown as Record<string, unknown> | undefined;
+      if (cq.message?.message_id && data !== 'gsearch:panel') {
+        await callTelegramApi(
+          'editMessageText',
+          {
+            chat_id: chatId,
+            message_id: cq.message.message_id,
+            text: res.text.slice(0, 4000),
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+            ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+          },
+          token
+        ).catch(async (err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/message is not modified/i.test(msg)) {
+            await sendTelegramText(chatId, res.text!, undefined, replyMarkup, token);
+          }
+        });
+      } else {
+        await sendTelegramText(chatId, res.text, undefined, replyMarkup, token);
+      }
+      return { handled: true, reason: 'gsearch_ok' };
+    }
+
     if (data.startsWith('usage:')) {
       const tabRaw = data.slice('usage:'.length);
       const validTabs: UsageTab[] = ['overview', 'models', 'tts', 'services', 'live_check'];
@@ -2015,11 +2077,20 @@ export async function handleTelegramUpdate(
             'أسمع صوتك بالدارجة أو العربية أو الفرنسية وأنفذ طلباتك بالصوت والنص.',
             '<blockquote>الأوامر السريعة: <code>/usage</code> · <code>/voice</code> · <code>/reset</code></blockquote>'
           ].join('\n'));
+    const startMarkup =
+      profile.agentMode === 'contidigital_only'
+        ? {
+            inline_keyboard: [
+              [{ text: '🔍 بحث شامل في الموردين (بدون AI)', callback_data: 'gsearch:panel' }],
+              ...getUsageInlineKeyboard().inline_keyboard
+            ]
+          }
+        : getUsageInlineKeyboard();
     await sendTelegramText(
       chatId,
       startMsg,
       message.message_id,
-      getUsageInlineKeyboard(),
+      startMarkup,
       token
     );
     return { handled: true, reason: 'start' };
@@ -2044,6 +2115,62 @@ export async function handleTelegramUpdate(
       token
     );
     return { handled: true, reason: 'reset' };
+  }
+
+  if (
+    profile.agentMode === 'contidigital_only' &&
+    (/^\/(?:search|find|بحث)(?:@[a-zA-Z0-9_]+)?(?:\s|$)/i.test(rawText) ||
+      /^\/s(?:@[a-zA-Z0-9_]+)?(?:\s|$)/i.test(rawText))
+  ) {
+    const queryArg = rawText.replace(/^\/(?:search|s|find|بحث)(?:@[a-zA-Z0-9_]+)?\s*/i, '').trim();
+    const loadingMsgId = queryArg
+      ? await sendTelegramText(
+          chatId,
+          '🔍 <i>جاري استخراج الكلمة والبحث الشامل في جميع الموردين (بدون AI)...</i>',
+          message.message_id,
+          undefined,
+          token
+        )
+      : undefined;
+
+    const res = await searchContidigitalZeroAi({
+      ...(queryArg ? { query: rawText, page: 0 } : { callbackData: 'panel' })
+    });
+
+    if (!res.ok || !res.text) {
+      const errText = `❌ حدث خطأ أثناء البحث الشامل: ${escapeTelegramCardHtml(res.error || 'خطأ غير معروف')}`;
+      if (loadingMsgId) {
+        await callTelegramApi(
+          'editMessageText',
+          { chat_id: chatId, message_id: loadingMsgId, text: errText, parse_mode: 'HTML' },
+          token
+        ).catch(() => sendTelegramText(chatId, errText, message.message_id, undefined, token));
+      } else {
+        await sendTelegramText(chatId, errText, message.message_id, undefined, token);
+      }
+      return { handled: true, reason: 'zero_ai_search_error' };
+    }
+
+    const replyMarkup = res.reply_markup as unknown as Record<string, unknown> | undefined;
+    if (loadingMsgId) {
+      await callTelegramApi(
+        'editMessageText',
+        {
+          chat_id: chatId,
+          message_id: loadingMsgId,
+          text: res.text.slice(0, 4000),
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+          ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+        },
+        token
+      ).catch(async () => {
+        await sendTelegramText(chatId, res.text!, undefined, replyMarkup, token);
+      });
+    } else {
+      await sendTelegramText(chatId, res.text, message.message_id, replyMarkup, token);
+    }
+    return { handled: true, reason: queryArg ? 'zero_ai_search' : 'zero_ai_search_panel' };
   }
 
   if (rawText === '/voice') {

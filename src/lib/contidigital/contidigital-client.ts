@@ -242,6 +242,28 @@ export async function searchContidigitalSuppliers(query: string = '') {
   return contidigitalRequest(`/suppliers/search${qs}`, { timeoutMs: 25000 });
 }
 
+export interface ZeroAiSupplierSearchResponse {
+  ok: boolean;
+  error?: string;
+  mode?: 'panel' | 'results';
+  text?: string;
+  reply_markup?: {
+    inline_keyboard: Array<Array<{ text: string; url?: string; callback_data?: string }>>;
+  };
+}
+
+export async function searchContidigitalZeroAi(payload: {
+  query?: string;
+  callbackData?: string;
+  page?: number;
+}): Promise<ZeroAiSupplierSearchResponse> {
+  return contidigitalRequest<ZeroAiSupplierSearchResponse>('/suppliers/zero-ai-search', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 32000
+  });
+}
+
 export async function listContidigitalProducts(params: {
   query?: string;
   lowStockOnly?: boolean;
