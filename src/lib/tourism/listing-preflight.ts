@@ -112,6 +112,11 @@ export function prepareCreateListingExecution(
     typeof params.priceDzd === 'number' ? params.priceDzd : undefined,
     typeof params.priceText === 'string' ? params.priceText : undefined
   );
+  const supplierPriceResolved = resolveListingPriceDzd(
+    typeof params.supplierPriceDzd === 'number' ? params.supplierPriceDzd : undefined,
+    typeof params.supplierPriceText === 'string' ? params.supplierPriceText : undefined
+  );
+  const effectiveAnyPrice = priceResolved.dzd ?? supplierPriceResolved.dzd;
   const commissionResolved = resolveListingPriceDzd(
     typeof params.commissionValue === 'number' ? params.commissionValue : undefined,
     typeof params.commissionText === 'string' ? params.commissionText : undefined
@@ -133,7 +138,7 @@ export function prepareCreateListingExecution(
   const questionsAr: string[] = [];
 
   if (kind === 'accommodation' || kind === 'activity' || kind === 'dish' || kind === 'route') {
-    if (!priceResolved.dzd || priceResolved.dzd <= 0) {
+    if (!effectiveAnyPrice || effectiveAnyPrice <= 0) {
       missingFields.push('priceDzd');
       questionsAr.push(
         kind === 'route'
@@ -222,6 +227,7 @@ export function prepareCreateListingExecution(
   const nextPayload: Record<string, unknown> = {
     ...params,
     ...(priceResolved.dzd ? { priceDzd: priceResolved.dzd } : {}),
+    ...(supplierPriceResolved.dzd ? { supplierPriceDzd: supplierPriceResolved.dzd } : {}),
     ...(resolvedCommissionValue !== undefined ? { commissionValue: resolvedCommissionValue } : {}),
     ...(imageExpansion.urls.length > 0 ? { imageUrls: imageExpansion.urls } : {})
   };

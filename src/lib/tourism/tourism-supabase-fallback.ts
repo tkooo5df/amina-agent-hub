@@ -420,6 +420,27 @@ export async function sbGetTourismListingDetails(params: {
         routeFeeMode = String(chosen.fee_mode || 'per_person');
       }
     }
+    let amenityCodes: string[] = [];
+    if (params.kind === 'accommodation') {
+      const { data: links } = await createAdminClient()
+        .from('accommodation_amenities')
+        .select('amenity_id, amenities(code)')
+        .eq('accommodation_id', String(row.id));
+      amenityCodes = (links || [])
+        .map((l) => ((l as { amenities?: { code?: string } | null }).amenities?.code || ''))
+        .filter(Boolean);
+    }
+    const rawSupplierPrice = Number(
+      row.price_full ?? row.price_adult ?? row.price ?? row.group_price ?? routeGuideFee ?? 0
+    );
+    const commVal =
+      row.commission_mode && row.commission_value != null ? Number(row.commission_value) : 0;
+    const customerDisplayPriceDzd =
+      rawSupplierPrice > 0
+        ? row.commission_mode === 'percent'
+          ? Math.ceil((rawSupplierPrice * (1 + commVal / 100)) / 10) * 10
+          : Math.ceil((rawSupplierPrice + commVal) / 10) * 10
+        : null;
     return {
       ok: true,
       source: 'supabase_cloud',
@@ -431,11 +452,25 @@ export async function sbGetTourismListingDetails(params: {
       summary: row.summary || row.excerpt,
       description: row.description || row.content,
       status: row.status,
-      priceDzd: row.price_full ?? row.price_adult ?? row.price ?? row.group_price ?? routeGuideFee ?? null,
+      priceDzd: customerDisplayPriceDzd ?? (rawSupplierPrice || null),
+      supplierPriceDzd: rawSupplierPrice || null,
+      customerDisplayPriceDzd,
       ...(routeFeeMode ? { pricingMode: routeFeeMode } : {}),
       commissionMode: row.commission_mode ?? null,
       commissionValue: row.commission_value ?? null,
       commissionBasis: row.commission_basis ?? null,
+      ...(params.kind === 'accommodation'
+        ? {
+            specs: {
+              bedrooms: row.bedrooms,
+              beds: row.beds,
+              bathrooms: row.bathrooms,
+              baseGuests: row.base_guests,
+              maxGuests: row.max_guests,
+              amenityCodes
+            }
+          }
+        : {}),
       imageUrls,
       raw: row,
       ...buildListingPreviewUrls(params.kind, String(row.id), String(row.slug || row.id))
@@ -487,40 +522,113 @@ async function resolvePartnerId(partnerName?: string): Promise<string | undefine
   return found?.id;
 }
 
-async function linkAccommodationAmenities(accommodationId: string, hints: unknown): Promise<number> {
+function normalizeAmenityText(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const SB_AMENITY_SYNONYMS: Record<string, string[]> = {
+  wifi: ['wifi', 'wi fi', 'ويفي', 'الويفي', 'واي فاي', 'وايفاي', 'انترنت', 'النت', 'internet'],
+  ac: ['ac', 'air conditioning', 'climatisation', 'clim', 'كليماتيزور', 'مكيف', 'تكييف'],
+  kitchen_equipped: ['kitchen', 'kitchen_equipped', 'cuisine', 'كوزينة', 'مطبخ', 'لي تطبخ'],
+  fridge: ['fridge', 'refrigerator', 'refrigerateur', 'frigo', 'فريجيدار', 'فريغو', 'ثلاجة'],
+  stove: ['stove', 'gaziniere', 'فرن', 'طباخة', 'كويزينيار'],
+  washing_machine: ['washing machine', 'machine a laver', 'غسالة', 'ماشينة لافي'],
+  tv: ['tv', 'television', 'tele', 'تلفاز', 'تلفزيون', 'تيلي'],
+  parking: ['parking', 'stationnement', 'garage', 'باركينغ', 'موقف سيارات', 'موقف'],
+  pool: ['pool', 'swimming pool', 'piscine', 'بيسين', 'مسبح'],
+  rooftop_terrace: ['rooftop', 'terrace', 'terrasse', 'سطح', 'تيراس', 'تراس'],
+  courtyard: ['courtyard', 'patio', 'فناء', 'حوش', 'وسط الدار'],
+  garden_palmgrove: ['garden', 'palm', 'palmeraie', 'واحة', 'نخيل', 'حديقة', 'جنان'],
+  traditional_seating: ['salon', 'صالون', 'صالون تقليدي', 'جلسة عربية', 'جلسة تقليدية', 'جلسة'],
+  traditional_architecture: ['architecture', 'mozabite', 'عمارة تقليدية', 'عمارة ميزابية'],
+  private_bathroom: ['private bathroom', 'salle de bain', 'حمام خاص', 'دوش', 'حمام'],
+  shared_bathroom: ['shared bathroom', 'حمام مشترك'],
+  hot_water: ['hot water', 'eau chaude', 'ماء ساخن', 'ماء سخون'],
+  heating: ['heating', 'chauffage', 'تدفئة', 'شوفاج'],
+  bed_linen: ['bed linen', 'literie', 'أغطية', 'فراش', 'افرشة'],
+  towels: ['towels', 'serviettes', 'مناشف', 'فوط'],
+  kettle_tea: ['tea', 'coffee', 'شاي', 'قهوة', 'اتاي'],
+  bbq: ['bbq', 'barbecue', 'شواء', 'باربكيو'],
+  cleaning: ['cleaning', 'menage', 'تنظيف'],
+  host_welcome: ['welcome', 'accueil', 'استقبال'],
+  near_ksar: ['near ksar', 'قريب من القصر'],
+  near_market: ['near market', 'قريب من السوق'],
+  first_aid: ['first aid', 'اسعافات'],
+  smoke_detector: ['smoke detector', 'كاشف دخان']
+};
+
+async function linkAccommodationAmenities(
+  accommodationId: string,
+  hints: unknown,
+  mode: 'replace' | 'add' | 'remove' = 'replace'
+): Promise<number> {
   if (!Array.isArray(hints) || hints.length === 0) return 0;
   const admin = createAdminClient();
   const { data: allAmenities } = await admin.from('amenities').select('id,code,name');
   if (!allAmenities?.length) return 0;
 
   const matchedIds = new Set<string>();
-  const cleanHints = hints.map((h) => String(h).trim().toLowerCase()).filter(Boolean);
+  const cleanHints = hints.map((h) => normalizeAmenityText(String(h || ''))).filter(Boolean);
 
   for (const am of allAmenities) {
-    const hay = `${am.code || ''} ${pickLoc(am.name, 'ar')} ${pickLoc(am.name, 'fr')} ${pickLoc(am.name, 'en')}`.toLowerCase();
+    const codeNorm = normalizeAmenityText(String(am.code || '').replace(/_/g, ' '));
+    const namesNorm = normalizeAmenityText(
+      `${pickLoc(am.name, 'ar')} ${pickLoc(am.name, 'fr')} ${pickLoc(am.name, 'en')}`
+    );
+    const syns = (SB_AMENITY_SYNONYMS[String(am.code)] || []).map((s) =>
+      normalizeAmenityText(s.replace(/_/g, ' '))
+    );
     for (const h of cleanHints) {
-      if (
-        hay.includes(h) ||
-        (h === 'wifi' && /واي فاي|ويفي|wi-?fi/.test(hay)) ||
-        (h === 'ac' && /تكييف|كليماتيزور|climat/.test(hay)) ||
-        (h === 'kitchen' && /مطبخ|كوزينة|cuisine/.test(hay)) ||
-        (h === 'parking' && /موقف|باركينغ|stationnement/.test(hay)) ||
-        (h === 'pool' && /مسبح|بيسين|piscine/.test(hay))
-      ) {
+      const codeMatch =
+        codeNorm.length <= 2
+          ? h === codeNorm || h.split(/\s+/).includes(codeNorm)
+          : h === codeNorm || codeNorm.includes(h) || h.includes(codeNorm);
+      const nameMatch = Boolean(namesNorm && (namesNorm.includes(h) || (h.length >= 4 && h.includes(namesNorm))));
+      const synMatch = syns.some((s) =>
+        s.length <= 2 ? h === s || h.split(/\s+/).includes(s) : h === s || h.includes(s) || (h.length >= 3 && s.includes(h))
+      );
+      if (codeMatch || nameMatch || synMatch) {
         matchedIds.add(String(am.id));
       }
     }
   }
 
   if (matchedIds.size === 0) return 0;
-  await admin.from('accommodation_amenities').delete().eq('accommodation_id', accommodationId);
-  await admin.from('accommodation_amenities').insert(
-    Array.from(matchedIds).map((amenity_id) => ({
-      accommodation_id: accommodationId,
-      amenity_id
-    }))
-  );
-  return matchedIds.size;
+  const ids = Array.from(matchedIds);
+  if (mode === 'remove') {
+    await admin.from('accommodation_amenities').delete().eq('accommodation_id', accommodationId).in('amenity_id', ids);
+    return ids.length;
+  }
+  let targetIds = ids;
+  if (mode === 'replace') {
+    await admin.from('accommodation_amenities').delete().eq('accommodation_id', accommodationId);
+  } else {
+    const { data: existingLinks } = await admin
+      .from('accommodation_amenities')
+      .select('amenity_id')
+      .eq('accommodation_id', accommodationId);
+    const existingSet = new Set((existingLinks || []).map((l) => String(l.amenity_id)));
+    targetIds = ids.filter((id) => !existingSet.has(id));
+  }
+  if (targetIds.length > 0) {
+    await admin.from('accommodation_amenities').insert(
+      targetIds.map((amenity_id) => ({
+        accommodation_id: accommodationId,
+        amenity_id
+      }))
+    );
+  }
+  return ids.length;
 }
 
 export async function sbCreateTourismListing(payload: Record<string, unknown>) {
@@ -536,7 +644,25 @@ export async function sbCreateTourismListing(payload: Record<string, unknown>) {
         (payload.priceDzd as number | string | undefined) ??
         (payload.price as number | string | undefined)
     );
-    const resolvedPriceDzd = parsedPrice.dzd;
+    const parsedSupplierCreate = parseAlgerianDzdPrice(
+      (payload.supplierPriceText as string | undefined) ??
+        (payload.supplierPriceDzd as number | string | undefined)
+    );
+    const createCommMode = payload.commissionMode || 'fixed';
+    const createCommVal = Number(payload.commissionValue ?? (kind === 'accommodation' ? 1500 : 0));
+    let resolvedPriceDzd = parsedSupplierCreate.dzd ?? parsedPrice.dzd;
+    if (
+      !parsedSupplierCreate.dzd &&
+      parsedPrice.dzd &&
+      payload.priceIsCustomerFinal === true &&
+      kind !== 'article'
+    ) {
+      if (createCommMode === 'fixed' && createCommVal > 0 && parsedPrice.dzd > createCommVal) {
+        resolvedPriceDzd = parsedPrice.dzd - createCommVal;
+      } else if (createCommMode === 'percent' && createCommVal > 0) {
+        resolvedPriceDzd = Math.max(100, Math.round(parsedPrice.dzd / (1 + createCommVal / 100)));
+      }
+    }
     if (
       (kind === 'accommodation' || kind === 'activity' || kind === 'dish') &&
       (!resolvedPriceDzd || resolvedPriceDzd <= 0)
@@ -776,20 +902,53 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
     if (payload.status) patch.status = payload.status;
     if (payload.isFeatured !== undefined) patch.is_featured = Boolean(payload.isFeatured);
     if (payload.commissionMode !== undefined) patch.commission_mode = payload.commissionMode;
-    if (payload.commissionValue !== undefined) patch.commission_value = payload.commissionValue;
+    if (payload.commissionValue !== undefined) {
+      patch.commission_value = payload.commissionValue;
+      if (payload.commissionValue !== null && payload.commissionMode === undefined && !existing.commission_mode) {
+        patch.commission_mode = 'fixed';
+      }
+    }
     if (payload.commissionBasis !== undefined) patch.commission_basis = payload.commissionBasis;
 
+    const effCommMode =
+      (patch.commission_mode !== undefined ? patch.commission_mode : existing.commission_mode) || 'fixed';
+    const effCommVal = Number(
+      (patch.commission_value !== undefined ? patch.commission_value : existing.commission_value) ?? 0
+    );
+
     let routeUpdatedFeeDzd: number | null = null;
-    if (payload.priceDzd !== undefined || payload.priceText !== undefined) {
+    if (payload.supplierPriceDzd !== undefined || payload.supplierPriceText !== undefined) {
+      const parsedSup = parseAlgerianDzdPrice(
+        (payload.supplierPriceText as string | undefined) ??
+          (payload.supplierPriceDzd as number | string | undefined)
+      );
+      if (parsedSup.dzd && parsedSup.dzd > 0) {
+        if (kind === 'accommodation') patch.price_full = parsedSup.dzd;
+        else if (kind === 'activity') patch.price_adult = parsedSup.dzd;
+        else if (kind === 'dish') patch.price = parsedSup.dzd;
+        else if (kind === 'route') routeUpdatedFeeDzd = parsedSup.dzd;
+      }
+    } else if (payload.priceDzd !== undefined || payload.priceText !== undefined) {
       const parsedUpdatePrice = parseAlgerianDzdPrice(
         (payload.priceText as string | undefined) ??
           (payload.priceDzd as number | string | undefined)
       );
       if (parsedUpdatePrice.dzd && parsedUpdatePrice.dzd > 0) {
-        if (kind === 'accommodation') patch.price_full = parsedUpdatePrice.dzd;
-        else if (kind === 'activity') patch.price_adult = parsedUpdatePrice.dzd;
-        else if (kind === 'dish') patch.price = parsedUpdatePrice.dzd;
-        else if (kind === 'route') routeUpdatedFeeDzd = parsedUpdatePrice.dzd;
+        let supplierOut = parsedUpdatePrice.dzd;
+        if (payload.priceIsCustomerFinal === true && kind !== 'article') {
+          if (effCommMode === 'fixed' && effCommVal > 0 && supplierOut > effCommVal) {
+            supplierOut = supplierOut - effCommVal;
+          } else if (effCommMode === 'fixed' && effCommVal > 0 && supplierOut <= effCommVal) {
+            patch.commission_mode = 'fixed';
+            patch.commission_value = 0;
+          } else if (effCommMode === 'percent' && effCommVal > 0) {
+            supplierOut = Math.max(100, Math.round(supplierOut / (1 + effCommVal / 100)));
+          }
+        }
+        if (kind === 'accommodation') patch.price_full = supplierOut;
+        else if (kind === 'activity') patch.price_adult = supplierOut;
+        else if (kind === 'dish') patch.price = supplierOut;
+        else if (kind === 'route') routeUpdatedFeeDzd = supplierOut;
       }
     }
 
@@ -934,12 +1093,31 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
         }
       }
     }
-    const amenitiesLinked =
-      kind === 'accommodation' && Array.isArray(payload.amenityHints)
-        ? await linkAccommodationAmenities(id, payload.amenityHints)
-        : undefined;
+    let amenitiesLinked: number | undefined;
+    if (kind === 'accommodation') {
+      if (Array.isArray(payload.amenityHints)) {
+        amenitiesLinked = await linkAccommodationAmenities(id, payload.amenityHints, 'replace');
+      }
+      if (Array.isArray(payload.addAmenityHints) && payload.addAmenityHints.length > 0) {
+        amenitiesLinked = await linkAccommodationAmenities(id, payload.addAmenityHints, 'add');
+      }
+      if (Array.isArray(payload.removeAmenityHints) && payload.removeAmenityHints.length > 0) {
+        await linkAccommodationAmenities(id, payload.removeAmenityHints, 'remove');
+      }
+    }
     const updatedUrls = extractImageUrls(updated.images, updated.cover_path);
     await writeAuditLog(String(payload.actor || 'amina-cloud'), 'update', table, id, patch);
+
+    const rawSup = Number(
+      updated.price_full ?? updated.price_adult ?? updated.price ?? updated.group_price ?? routeUpdatedFeeDzd ?? 0
+    );
+    const updatedCommVal = updated.commission_mode && updated.commission_value != null ? Number(updated.commission_value) : 0;
+    const customerDisplayPriceDzd =
+      rawSup > 0
+        ? updated.commission_mode === 'percent'
+          ? Math.ceil((rawSup * (1 + updatedCommVal / 100)) / 10) * 10
+          : Math.ceil((rawSup + updatedCommVal) / 10) * 10
+        : null;
 
     return {
       ok: true,
@@ -949,11 +1127,22 @@ export async function sbUpdateTourismListing(payload: Record<string, unknown>) {
       slug: String(updated.slug || existing.slug),
       title: pickLoc(updated.title, (payload.locale as TourismLocale) || 'ar'),
       status: updated.status,
-      priceDzd: updated.price_full ?? updated.price_adult ?? updated.price ?? updated.group_price ?? routeUpdatedFeeDzd ?? null,
+      priceDzd: customerDisplayPriceDzd ?? (rawSup || null),
+      customerDisplayPriceDzd,
+      supplierPriceDzd: rawSup || null,
       priceHalfDzd: updated.price_half ?? null,
       commissionMode: updated.commission_mode ?? null,
       commissionValue: updated.commission_value ?? null,
       commissionBasis: updated.commission_basis ?? null,
+      ...(kind === 'accommodation'
+        ? {
+            specs: {
+              bedrooms: updated.bedrooms,
+              beds: updated.beds,
+              bathrooms: updated.bathrooms
+            }
+          }
+        : {}),
       ...(amenitiesLinked !== undefined ? { amenitiesLinked } : {}),
       imagesCount: updatedUrls.length,
       imageUrls: updatedUrls,

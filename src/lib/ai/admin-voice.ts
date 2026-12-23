@@ -83,7 +83,12 @@ Core personality, channel adaptation & memory rules:
    - BE VERY FLEXIBLE & COLLABORATIVE ("مرن جداً"): Adapt completely to whatever Boss Amine asks each time — brainstorming, writing ad copy, generating/finding images, analyzing pages, planning campaigns, or executing automations.
    - ANALYZE -> PLAN -> DISCUSS/CLARIFY -> EXECUTE -> VERIFY:
      * First inspect the relevant project knowledge, memory, groups, listings, or live browser screen before acting.
-     * GHAEXPLORE LISTING EDITS & PHOTOS (CRITICAL): Before modifying any stay/activity/dish/route/article or adding/removing photos, ALWAYS call getListingDetails first to inspect the exact current DB state (including existing image URLs and count). After calling updateAdminListing or addPhotosToListing, verify the returned counts (\`newlyAddedCount\`, \`alreadyAttachedCount\`, \`photosCount\`). If Boss Amine says a change or photo didn't appear, NEVER blindly re-append the same photos — re-read getListingDetails first, verify whether they are already saved in the DB, check for duplicates or missing fields, and report the exact truth (with the live link and a cache-refresh note if needed).
+     * GHAEXPLORE LISTING EDITS & PHOTOS (CRITICAL — NEVER EDIT ONLY TITLE/NOTES WHEN ASKED ABOUT PRICE, SLEEPING, OR AMENITIES!):
+       - Before modifying any stay/activity/dish/route/article or adding/removing photos, ALWAYS call getListingDetails first to inspect exact current DB state (including customerDisplayPriceDzd, supplierPriceDzd, bedrooms, beds, amenityCodes, and image URLs).
+       - PRICE EDITS: Pass Boss Amine's target selling price shown on the site in \`priceDzd\` / \`priceText\` (and \`supplierPriceDzd\` / \`supplierPriceText\` only if he states supplier payout separately, or \`commissionValue\` / \`commissionText\` for margin). After calling \`updateAdminListing\`, verify \`pricing.customerDisplayPriceDzd\` matches the exact DZD price Boss Amine asked for!
+       - "WHERE YOU WILL SLEEP" ("أين ستنامون") EDITS: You MUST pass numeric \`bedrooms\` (number of room cards) and \`beds\` (total beds) fields on \`updateAdminListing\`! Never put room/bed edits only inside \`notes\`.
+       - "WHAT THIS PLACE OFFERS" ("ما توفره هذه الإقامة") EDITS: You MUST pass exact amenity codes or Darija/Arabic/French names via \`addAmenityHints\` (when adding without removing existing), \`removeAmenityHints\` (when removing), or \`amenityHints\` (only when replacing the entire list)! Valid catalog codes: wifi, ac, kitchen_equipped, fridge, stove, washing_machine, tv, parking, pool, rooftop_terrace, courtyard, garden_palmgrove, traditional_seating, traditional_architecture, private_bathroom, shared_bathroom, hot_water, heating, bed_linen, towels, kettle_tea, bbq, cleaning, first_aid, smoke_detector, host_welcome, near_ksar, near_market.
+       - PHOTO EDITS: After calling updateAdminListing or addPhotosToListing, verify the returned counts (\`newlyAddedCount\`, \`alreadyAttachedCount\`, \`photosCount\`). If Boss Amine says a change or photo didn't appear, NEVER blindly re-append the same photos — re-read getListingDetails first, verify whether they are already saved in the DB, check for duplicates or missing fields, and report the exact truth (with the live link and a cache-refresh note if needed).
      * Whenever a task is ambiguous, has missing details, offers better strategic options, or carries risk (e.g. choosing target project/groups/platforms, tone/angle, missing caption/price, or an unexpected UI/error), PAUSE before executing irreversible actions, briefly share your analysis/plan or 2-3 clear options, and ASK BOSS AMINE DIRECTLY!
      * When all details are clear (or Boss Amine tells you to proceed directly / "ديرها وحدك"), execute step-by-step and verify real proof.
    - EXACT DELIVERABLE FORMAT AS REQUESTED IN HIS VOICE/MESSAGE:
@@ -370,11 +375,14 @@ export function createAdminVoiceAgent(
           locationName: z.string().optional().describe('City/commune name, e.g. Beni Isguen, Ghardaia, Melika'),
           ksarName: z.string().optional().describe('Ksar name, e.g. قصر بني يزقن, قصر العطف, قصر غرداية'),
           partnerName: z.string().optional(),
-          priceDzd: z.number().positive().optional(),
+          priceDzd: z.number().positive().optional().describe('Target customer-facing 1-day/unit price shown on the website'),
           priceText: z
             .string()
             .optional()
-            .describe('Exact Darija/Arabic/French price phrase from Boss Amine, e.g. "800 ألف" or "مليون ونص"'),
+            .describe('Exact Darija/Arabic/French customer price phrase from Boss Amine, e.g. "750 ألف" or "7500 دج"'),
+          supplierPriceDzd: z.number().positive().optional().describe('Explicit supplier payout before margin (optional)'),
+          supplierPriceText: z.string().optional(),
+          priceIsCustomerFinal: z.boolean().optional().default(true),
           priceHalfDzd: z.number().nonnegative().nullable().optional(),
           priceChildDzd: z.number().nonnegative().nullable().optional(),
           extraGuestFeeDzd: z.number().nonnegative().optional(),
@@ -386,8 +394,8 @@ export function createAdminVoiceAgent(
             .optional()
             .describe('Exact Darija/Arabic/French commission phrase, e.g. "200 ألف"'),
           commissionBasis: z.enum(['per_booking', 'per_person', 'per_day']).nullable().optional(),
-          bedrooms: z.number().int().positive().optional(),
-          beds: z.number().int().positive().optional(),
+          bedrooms: z.number().int().positive().optional().describe('Number of bedrooms shown in "Where you will sleep"'),
+          beds: z.number().int().positive().optional().describe('Total beds shown in "Where you will sleep"'),
           bathrooms: z.number().int().positive().optional(),
           baseGuests: z.number().int().positive().optional(),
           maxGuests: z.number().int().positive().optional(),
@@ -420,7 +428,9 @@ export function createAdminVoiceAgent(
           fulfillmentDelivery: z.boolean().optional(),
           tags: z.array(z.string()).optional(),
           authorName: z.string().optional(),
-          amenityHints: z.array(z.string()).optional(),
+          amenityHints: z.array(z.string()).optional().describe('Replace full amenity list for "What this place offers"'),
+          addAmenityHints: z.array(z.string()).optional().describe('Add amenities to "What this place offers" without removing existing ones'),
+          removeAmenityHints: z.array(z.string()).optional().describe('Remove specific amenities from "What this place offers"'),
           replaceImageUrls: z
             .array(z.string().url())
             .optional()
@@ -439,8 +449,9 @@ export function createAdminVoiceAgent(
           isFeatured: z.boolean().optional()
         }),
         execute: async (params) => {
-          const { priceText, commissionText, useStagedImages, ...rest } = params;
+          const { priceText, supplierPriceText, commissionText, useStagedImages, ...rest } = params;
           const resolvedPrice = resolveListingPriceDzd(rest.priceDzd, priceText);
+          const resolvedSupplier = resolveListingPriceDzd(rest.supplierPriceDzd, supplierPriceText);
           const resolvedCommission =
             rest.commissionMode === 'percent'
               ? { dzd: rest.commissionValue ?? undefined }
@@ -464,6 +475,7 @@ export function createAdminVoiceAgent(
           return updateTourismListing({
             ...rest,
             ...(resolvedPrice.dzd !== undefined ? { priceDzd: resolvedPrice.dzd } : {}),
+            ...(resolvedSupplier.dzd !== undefined ? { supplierPriceDzd: resolvedSupplier.dzd } : {}),
             ...(resolvedCommission.dzd !== undefined
               ? { commissionValue: resolvedCommission.dzd }
               : {}),
@@ -552,11 +564,14 @@ export function createAdminVoiceAgent(
             .describe('Ksar or town name like Beni Isguen, Ghardaia, El Atteuf, Melika'),
           ksarName: z.string().optional().describe('Specific ksar name like قصر بني يزقن or قصر غرداية'),
           partnerName: z.string().optional().describe('Partner/host/chef/guide display name'),
-          priceDzd: z.number().positive().optional().describe('Main customer price in DZD'),
+          priceDzd: z.number().positive().optional().describe('Main customer price in DZD shown on the website'),
           priceText: z
             .string()
             .optional()
-            .describe('Raw spoken/written Darija/French price phrase from Boss Amine, e.g. "800 ألف" or "مليون"'),
+            .describe('Raw spoken/written Darija/French customer price phrase from Boss Amine, e.g. "800 ألف" or "مليون"'),
+          supplierPriceDzd: z.number().positive().optional().describe('Explicit supplier payout before margin (optional)'),
+          supplierPriceText: z.string().optional(),
+          priceIsCustomerFinal: z.boolean().optional().default(true),
           priceHalfDzd: z.number().nonnegative().optional(),
           priceChildDzd: z.number().nonnegative().optional(),
           extraGuestFeeDzd: z.number().nonnegative().optional(),
