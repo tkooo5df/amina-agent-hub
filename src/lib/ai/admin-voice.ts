@@ -9,6 +9,7 @@ import {
 } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
 import { createContidigitalToolSet } from '@/lib/ai/contidigital-tools';
+import { createAbrideToolSet } from '@/lib/ai/abride-tools';
 import { createDeliverableToolSet } from '@/lib/ai/deliverable-tools';
 import { fetchContidigitalOverview } from '@/lib/contidigital/contidigital-client';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
@@ -1039,6 +1040,12 @@ export function createAdminVoiceAgent(
             clearStagedMedia: () => {
               activeStagedMedia = [];
             }
+          }))),
+
+      ...(excludeContidigital
+        ? {}
+        : createAbrideToolSet(() => ({
+            actor: currentActor
           }))),
 
       showUsageDashboard: tool({

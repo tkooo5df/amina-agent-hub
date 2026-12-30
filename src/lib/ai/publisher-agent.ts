@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/admin-voice';
 import { createImageToolSet } from '@/lib/ai/image-tools';
+import { createAbrideToolSet } from '@/lib/ai/abride-tools';
+import { fetchAbrideOverview, isAbrideConfigured } from '@/lib/abride/abride-client';
 import { getRecentUploadedMediaHistory } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
 import { createDeliverableToolSet } from '@/lib/ai/deliverable-tools';
@@ -196,6 +198,11 @@ Scope & Freedom Rules:
   * Full Autonomous Chrome Browser Control inside this project's browser: launch/unlock stuck profile locks, open/select/close/reload/duplicate/back/forward tabs, inspect visible DOM, iframes, console errors, network failures & dialogs, execute click/dblclick/hover/focus/clear/check/uncheck/type/keyboard_type/fill/press/shortcut/select/scroll/drag_and_drop/mouse_wheel/upload_file/wait/wait_for_url/wait_for_text/wait_for_hidden/get_text/get_html/get_attribute/get_cookies/get_storage/viewport/eval, and live Cloudinary screenshots.
   * Android & iOS device control, Snapchat Cleanup & Touch Recorder workflows, CSV reports & system settings via \`fbliveMobileDeviceControl\` and \`fbliveRawApi\` (within the bound project only).
 - Note: Tourism database edits on GHAEXPLORE belong to the GHAEXPLORE agent.
+- 24/7 CLOUD **abride** APP & DATABASE CONTROL (Works even when the PC / FBLIVE tunnel is OFF!):
+  * You have direct live access to the **abride** Supabase database (\`https://abride.online\`) via: \`abrideGetOverview\`, \`abrideSearchUsers\`, \`abrideManageUserOrDriver\`, \`abrideListTrips\`, \`abrideManageTrip\`, \`abrideListBookings\`, \`abrideManageBooking\`, \`abrideListRideRequests\`, \`abrideSendNotification\`, \`abrideGetAppConfig\`, \`abrideUpdateAppConfig\`, and \`abrideGetAdminLogs\`.
+  * Always inspect the live database first before answering counts or mutating any user/driver/trip/booking/config!
+  * Confirm with Boss Amine before suspending users, broadcasting notifications to many users, or changing \`app_config\` (unless he already gave the explicit final command).
+  * If FBLIVE/PC is offline while Boss Amine asks about abride app data/users/trips/bookings/notifications, NEVER say offline — execute directly in the cloud!
 
 Personality, Flexibility, Discussion & Output Delivery Rules:
 - Always match Boss Amine's actual language naturally: smooth Algerian Darija mixed lightly with French when he speaks Darija/Arabic, natural French in French, concise English in English.
@@ -336,6 +343,10 @@ export function createPublisherOnlyAgent(
         getLocale: () => currentLocale
       })),
 
+      ...createAbrideToolSet(() => ({
+        actor: currentActor
+      })),
+
       listRecentUploadedMedia: tool({
         description: 'List recently uploaded photos/videos in this Publisher Bot session.',
         inputSchema: z.object({
@@ -374,14 +385,19 @@ export function createPublisherOnlyAgent(
         configuredWorkspaceLabel = botCfg.workspaceLabel;
       }
 
-      const [liveWorkspace, memories, projectAndSkillsBlock] = await Promise.all([
+      const [liveWorkspace, abrideOverview, memories, projectAndSkillsBlock] = await Promise.all([
         getPublisherStatus(configuredWorkspaceId, currentConnection).catch(() => null),
+        isAbrideConfigured() ? fetchAbrideOverview().catch(() => null) : Promise.resolve(null),
         hydrateMemoriesFromDb().catch(() => []),
         buildProjectAndSkillsPromptSection({
           activeWorkspaceId: configuredWorkspaceId,
           ...(allowAllWorkspaces ? {} : { onlyWorkspaceId: configuredWorkspaceId })
         }).catch(() => '')
       ]);
+      const abrideCloudLine =
+        abrideOverview && abrideOverview.ok && abrideOverview.counts
+          ? `\nLive abride App Cloud Snapshot (https://abride.online): users=${abrideOverview.counts.usersTotal}, drivers=${abrideOverview.counts.driversTotal} (online=${abrideOverview.counts.driversOnline}, pendingVerify=${abrideOverview.counts.driversPendingVerification}), suspended=${abrideOverview.counts.suspendedUsers}, passengers=${abrideOverview.counts.passengersTotal}, vehicles=${abrideOverview.counts.vehiclesTotal}, trips=${abrideOverview.counts.tripsTotal} (active=${abrideOverview.counts.tripsActive}), bookings=${abrideOverview.counts.bookingsTotal} (today=${abrideOverview.counts.bookingsToday}, pending=${abrideOverview.counts.bookingsPending}), rideRequests=${abrideOverview.counts.rideRequestsTotal} (searching=${abrideOverview.counts.rideRequestsSearching}), notifications=${abrideOverview.counts.notificationsTotal}`
+          : '';
       const liveSummary =
         liveWorkspace && liveWorkspace.ok
           ? ` | Connected Publisher accounts & counts: status=${liveWorkspace.data.runtime.status || 'idle'}, groups=${liveWorkspace.data.counts.selectedGroups}/${liveWorkspace.data.counts.groups}, commentTemplates=${liveWorkspace.data.counts.commentTemplates}, fbLoggedIn=${String(Boolean((liveWorkspace.data.runtime as { loggedIn?: boolean }).loggedIn))}, tiktokAuth=${String(liveWorkspace.data.runtime.socialAuth?.tiktokLoggedIn ?? 'unknown')}, instagramAuth=${String(liveWorkspace.data.runtime.socialAuth?.instagramLoggedIn ?? 'unknown')}, recentPlatforms=${(liveWorkspace.data.recentSocialHistory || []).map((h) => `${h.platform}:${h.status}`).join(',') || 'none'}`
@@ -395,7 +411,7 @@ export function createPublisherOnlyAgent(
 
       const projectContext = `\n\nActive Publisher Project / Workspace: "${configuredWorkspaceLabel}" (workspaceId="${configuredWorkspaceId}", multiProjectUnlocked=${String(allowAllWorkspaces)}).${
         botCfg.projectBrief ? ` Project brief: ${botCfg.projectBrief}.` : ''
-      }${liveSummary}${memoryBlock}${projectAndSkillsBlock ? `\n\n${projectAndSkillsBlock}` : ''}`;
+      }${liveSummary}${abrideCloudLine}${memoryBlock}${projectAndSkillsBlock ? `\n\n${projectAndSkillsBlock}` : ''}`;
       const sessionContext = options.sessionNote ? `\nSession Context: ${options.sessionNote}` : '';
 
       return {
