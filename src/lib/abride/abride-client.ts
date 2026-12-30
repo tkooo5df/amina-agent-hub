@@ -288,12 +288,23 @@ export async function mutateAbrideUser(params: {
   if (!userId) return { ok: false, error: 'userId is required' };
 
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-  if (params.action === 'verify') patch.is_verified = true;
-  else if (params.action === 'unverify') patch.is_verified = false;
-  else if (params.action === 'suspend') patch.account_suspended = true;
-  else if (params.action === 'unsuspend') patch.account_suspended = false;
-  else if (params.action === 'activate_driver') patch.is_driver_active = true;
-  else if (params.action === 'deactivate_driver') patch.is_driver_active = false;
+  if (params.action === 'verify') {
+    patch.is_verified = true;
+    patch.account_suspended = false;
+    patch.is_driver_active = true;
+  } else if (params.action === 'unverify') {
+    patch.is_verified = false;
+  } else if (params.action === 'suspend') {
+    patch.account_suspended = true;
+  } else if (params.action === 'unsuspend') {
+    patch.account_suspended = false;
+  } else if (params.action === 'activate_driver') {
+    patch.is_driver_active = true;
+    patch.account_suspended = false;
+    patch.is_verified = true;
+  } else if (params.action === 'deactivate_driver') {
+    patch.is_driver_active = false;
+  }
 
   const res = await abrideSbRequest<Record<string, unknown>[]>(
     `/profiles?id=eq.${encodeURIComponent(userId)}`,
@@ -316,6 +327,11 @@ export async function mutateAbrideUser(params: {
         suspended_at: new Date().toISOString()
       }
     });
+  } else if (params.action === 'unsuspend' || params.action === 'verify' || params.action === 'activate_driver') {
+    await abrideSbRequest(
+      `/notifications?user_id=eq.${encodeURIComponent(userId)}&type=eq.account_suspended`,
+      { method: 'DELETE', prefer: 'return=minimal' }
+    );
   }
 
   await logAbrideAdminAction({
@@ -323,6 +339,109 @@ export async function mutateAbrideUser(params: {
     targetType: 'profile',
     targetId: userId,
     details: { actor: params.actor || 'amina', reason: params.reason || null }
+  });
+
+  return {
+    ok: true,
+    user: Array.isArray(res.data) ? res.data[0] || null : null
+  };
+}
+
+export async function updateAbrideUserProfile(params: {
+  userId: string;
+  updates: {
+    first_name?: string;
+    last_name?: string;
+    full_name?: string;
+    phone?: string | null;
+    email?: string;
+    wilaya?: string;
+    commune?: string;
+    ksar?: string | null;
+    age?: number | null;
+    role?: 'passenger' | 'driver' | 'admin';
+    is_verified?: boolean;
+    account_suspended?: boolean;
+    is_driver_active?: boolean;
+    default_trip_price?: number | null;
+    vehicle_brand?: string;
+    vehicle_model?: string;
+    vehicle_year?: number | null;
+    vehicle_color?: string;
+    vehicle_plate?: string;
+    vehicle_seats?: number | null;
+    vehicle_category?: string;
+  };
+  actor?: string;
+}) {
+  const userId = params.userId.trim();
+  if (!userId) return { ok: false, error: 'userId is required' };
+
+  const patch: Record<string, unknown> = {
+    updated_at: new Date().toISOString()
+  };
+
+  const allowedKeys = [
+    'first_name',
+    'last_name',
+    'full_name',
+    'phone',
+    'email',
+    'wilaya',
+    'commune',
+    'ksar',
+    'age',
+    'role',
+    'is_verified',
+    'account_suspended',
+    'is_driver_active',
+    'default_trip_price',
+    'vehicle_brand',
+    'vehicle_model',
+    'vehicle_year',
+    'vehicle_color',
+    'vehicle_plate',
+    'vehicle_seats',
+    'vehicle_category'
+  ] as const;
+
+  for (const key of allowedKeys) {
+    const val = params.updates[key];
+    if (val !== undefined) {
+      patch[key] = val;
+    }
+  }
+
+  if (
+    patch.full_name === undefined &&
+    (typeof patch.first_name === 'string' || typeof patch.last_name === 'string')
+  ) {
+    const combined = `${String(patch.first_name || '').trim()} ${String(patch.last_name || '').trim()}`.trim();
+    if (combined) patch.full_name = combined;
+  }
+
+  const res = await abrideSbRequest<Record<string, unknown>[]>(
+    `/profiles?id=eq.${encodeURIComponent(userId)}`,
+    {
+      method: 'PATCH',
+      prefer: 'return=representation',
+      body: patch
+    }
+  );
+  if (!res.ok) return res;
+
+  if (patch.account_suspended === false) {
+    await abrideSbRequest(
+      `/notifications?user_id=eq.${encodeURIComponent(userId)}&type=eq.account_suspended`,
+      { method: 'DELETE', prefer: 'return=minimal' }
+    );
+  }
+
+  await logAbrideAdminAction({
+    action: 'agent_user_profile_updated',
+    targetType: 'profile',
+    targetId: userId,
+    details: { actor: params.actor || 'amina', updatedFields: Object.keys(patch) }
   });
 
   return {

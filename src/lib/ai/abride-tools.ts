@@ -13,7 +13,8 @@ import {
   mutateAbrideUser,
   searchAbrideUsers,
   sendAbrideNotification,
-  updateAbrideAppConfig
+  updateAbrideAppConfig,
+  updateAbrideUserProfile
 } from '@/lib/abride/abride-client';
 
 export interface AbrideToolSetContext {
@@ -45,7 +46,7 @@ export function createAbrideToolSet(getCtx: () => AbrideToolSetContext = () => (
 
     abrideManageUserOrDriver: tool({
       description:
-        'Verify/unverify, suspend/unsuspend, or activate/deactivate an abride user or driver by user UUID. Always confirm with Boss Amine before suspending someone unless he explicitly commanded it.',
+        'Approve/verify or unverify a driver, suspend/ban or unsuspend/unban any driver or passenger, or activate/deactivate a driver by user UUID. Always confirm with Boss Amine before suspending someone unless he explicitly commanded it.',
       inputSchema: z.object({
         userId: z.string().min(4),
         action: z.enum([
@@ -61,6 +62,41 @@ export function createAbrideToolSet(getCtx: () => AbrideToolSetContext = () => (
       execute: async (params) =>
         mutateAbrideUser({
           ...params,
+          actor: getCtx().actor || 'amina'
+        })
+    }),
+
+    abrideUpdateUserProfile: tool({
+      description:
+        'Edit profile or vehicle fields for an abride driver or passenger (name, phone, email, wilaya, commune, ksar, age, role, is_verified, account_suspended, vehicle_brand, vehicle_model, vehicle_year, vehicle_color, vehicle_plate, vehicle_seats, vehicle_category, default_trip_price).',
+      inputSchema: z.object({
+        userId: z.string().min(4),
+        first_name: z.string().optional(),
+        last_name: z.string().optional(),
+        full_name: z.string().optional(),
+        phone: z.string().nullable().optional(),
+        email: z.string().optional(),
+        wilaya: z.string().optional(),
+        commune: z.string().optional(),
+        ksar: z.string().nullable().optional(),
+        age: z.number().int().min(18).max(100).nullable().optional(),
+        role: z.enum(['passenger', 'driver', 'admin']).optional(),
+        is_verified: z.boolean().optional(),
+        account_suspended: z.boolean().optional(),
+        is_driver_active: z.boolean().optional(),
+        default_trip_price: z.number().nonnegative().nullable().optional(),
+        vehicle_brand: z.string().optional(),
+        vehicle_model: z.string().optional(),
+        vehicle_year: z.number().int().nullable().optional(),
+        vehicle_color: z.string().optional(),
+        vehicle_plate: z.string().optional(),
+        vehicle_seats: z.number().int().min(1).max(60).nullable().optional(),
+        vehicle_category: z.string().optional()
+      }),
+      execute: async ({ userId, ...updates }) =>
+        updateAbrideUserProfile({
+          userId,
+          updates,
           actor: getCtx().actor || 'amina'
         })
     }),
