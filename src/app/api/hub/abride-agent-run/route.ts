@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireHubAuth } from '@/lib/auth/hub-auth';
 import { timingSafeEqualStr } from '@/lib/security/crypto';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/model-config';
-import { createPublisherOnlyAgent } from '@/lib/ai/publisher-agent';
+import { createAbridePublicWhatsAppAgent, createPublisherOnlyAgent } from '@/lib/ai/publisher-agent';
 import { runWithSelfHealingRecovery, type AgentResultLike } from '@/lib/ai/resilient-runner';
 import { fetchAbrideOverview, getAbrideConfig, isAbrideConfigured } from '@/lib/abride/abride-client';
 
@@ -58,6 +58,7 @@ export async function POST(req: Request) {
 
   let body: {
     action?: 'overview' | 'run';
+    audience?: 'admin' | 'public_whatsapp';
     trigger?: 'manual' | 'cron' | 'api';
     locale?: 'ar' | 'fr' | 'en';
     instruction?: string;
@@ -84,12 +85,22 @@ export async function POST(req: Request) {
   }
 
   const trigger = body.trigger || 'api';
+  const audience = body.audience === 'public_whatsapp' ? 'public_whatsapp' : 'admin';
   const locale = body.locale === 'fr' || body.locale === 'en' ? body.locale : 'ar';
 
   const runOut = await runWithSelfHealingRecovery<AgentResultLike>({
     models: ADMIN_VOICE_LLM_FALLBACKS,
     maxRecoveryAttempts: 2,
     runModelAttempt: async ({ modelId, recoveryInstruction }) => {
+      const prompt = recoveryInstruction ? `${instruction}\n\n${recoveryInstruction}` : instruction;
+      if (audience === 'public_whatsapp') {
+        const publicAgent = createAbridePublicWhatsAppAgent({ modelId });
+        return (await publicAgent.generate({
+          messages: [{ role: 'user', content: prompt }],
+          options: { locale }
+        })) as unknown as AgentResultLike;
+      }
+
       const agent = createPublisherOnlyAgent({
         defaultActor: `bridge:${trigger}:abride`,
         modelId,
@@ -98,7 +109,6 @@ export async function POST(req: Request) {
         botKey: 'abride_publisher',
         cloudinaryFolder: 'abride/api'
       });
-      const prompt = recoveryInstruction ? `${instruction}\n\n${recoveryInstruction}` : instruction;
       return (await agent.generate({
         messages: [{ role: 'user', content: prompt }],
         options: {
