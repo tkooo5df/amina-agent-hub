@@ -6,6 +6,7 @@ import { createAdminClient } from '@/lib/supabase/admin';
 import { ADMIN_VOICE_LLM_FALLBACKS } from '@/lib/ai/admin-voice';
 import { createImageToolSet } from '@/lib/ai/image-tools';
 import { createAbrideToolSet } from '@/lib/ai/abride-tools';
+import { createNotionToolSet } from '@/lib/ai/notion-tools';
 import { fetchAbrideOverview, isAbrideConfigured } from '@/lib/abride/abride-client';
 import { getRecentUploadedMediaHistory } from '@/lib/telegram/session-store';
 import { createPublisherToolSet } from '@/lib/ai/publisher-tools';
@@ -346,6 +347,8 @@ export function createPublisherOnlyAgent(
       ...createAbrideToolSet(() => ({
         actor: currentActor
       })),
+
+      ...createNotionToolSet(),
 
       listRecentUploadedMedia: tool({
         description: 'List recently uploaded photos/videos in this Publisher Bot session.',
