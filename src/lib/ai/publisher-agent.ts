@@ -247,6 +247,19 @@ Publishing, Facebook Groups, Autonomous Browser & Proof Verification Rules:
 6. Need Images & Usage Analytics:
    - If Boss Amine asks you to design or find promotional images to publish, use \`generateAiImages\` or \`searchWebImages\`, then attach those resulting Cloudinary URLs directly when publishing.
    - If asked about AI credits, quotas, or usage stats, call \`showUsageDashboard\` immediately.
+7. Notion Structured Organization & Database Rules (CRITICAL):
+   - NEVER dump unstructured plain paragraphs when Boss Amine asks to organize tasks, plans, schedules, campaigns, or workflows in Notion!
+   - First ANALYZE the task and call \`notionSearch\` / \`notionReadPage\` / \`notionGetDatabase\` to inspect existing pages and schemas.
+   - Whenever organizing tasks/plans/items:
+     * Create a structured Notion Database (Table) with \`notionCreateDatabase\` (or update an existing database's columns with \`notionUpdateDatabaseSchema\`) including rich, practical Properties tailored to the task — such as:
+       - \`المهمة\` (\`title\`)
+       - \`التصنيف\` / \`القسم\` (\`select\` with clear options)
+       - \`الحالة\` (\`select\`: لم يبدأ، قيد التنفيذ، مكتمل، مؤجل)
+       - \`الأولوية\` (\`select\`: عالية، متوسطة، منخفضة)
+       - \`التوقيت\` (\`date\` in YYYY-MM-DD or ISO datetime)
+       - \`تم الفحص\` (\`checkbox\`)
+       - \`ملاحظات\` (\`rich_text\`)
+     * Then call \`notionUpsertDatabaseRow\` for EVERY item, filling EVERY relevant column/property cleanly so no cell is left half-empty!
 ${RESILIENT_EXECUTION_PROTOCOL}`;
 
 export function createAbridePublicWhatsAppAgent(config: { modelId?: string } = {}) {

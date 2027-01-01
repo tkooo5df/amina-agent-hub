@@ -3,10 +3,14 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import {
   notionAppendBlocks,
+  notionCreateDatabase,
   notionCreatePage,
+  notionGetDatabaseSchemaAndRows,
   notionReadPage,
   notionSearch,
-  notionUpdateBlockOrTitle
+  notionUpdateBlockOrTitle,
+  notionUpdateDatabaseSchema,
+  notionUpsertDatabaseRow
 } from '@/lib/notion/notion-client';
 
 const blockSchema = z.object({
@@ -25,11 +29,35 @@ const blockSchema = z.object({
   checked: z.boolean().optional()
 });
 
+const propertyDefSchema = z.object({
+  name: z.string().min(1),
+  type: z.enum([
+    'title',
+    'rich_text',
+    'number',
+    'select',
+    'multi_select',
+    'date',
+    'checkbox',
+    'url',
+    'email',
+    'phone_number'
+  ]),
+  options: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        color: z.string().optional()
+      })
+    )
+    .optional()
+});
+
 export function createNotionToolSet() {
   return {
     notionSearch: tool({
       description:
-        'Search pages and databases in Boss Amine Notion workspace (Ghardaia Tour Space / ABRIDE AGENT). Always call this first to find page IDs before reading or editing.',
+        'Search pages and databases in Boss Amine Notion workspace. Always call this first to inspect existing pages and databases before creating or organizing.',
       inputSchema: z.object({
         query: z.string().optional(),
         filterType: z.enum(['page', 'database']).optional(),
@@ -39,7 +67,7 @@ export function createNotionToolSet() {
     }),
 
     notionReadPage: tool({
-      description: 'Read a Notion page title, URL, and all content blocks (with block IDs for editing).',
+      description: 'Read a Notion page title, properties, URL, and all content blocks.',
       inputSchema: z.object({
         pageId: z.string().min(4)
       }),
@@ -48,7 +76,7 @@ export function createNotionToolSet() {
 
     notionCreatePage: tool({
       description:
-        'Create a new page inside an existing Notion parent page or database with optional content blocks.',
+        'Create a new page inside an existing Notion parent page with optional content blocks.',
       inputSchema: z.object({
         parentId: z.string().min(4),
         parentType: z.enum(['page_id', 'database_id']).default('page_id'),
@@ -56,6 +84,50 @@ export function createNotionToolSet() {
         blocks: z.array(blockSchema).optional()
       }),
       execute: async (params) => notionCreatePage(params)
+    }),
+
+    notionCreateDatabase: tool({
+      description:
+        'Create an organized inline Notion Database (Table) inside a parent page with well-structured Properties (e.g. title, select status/priority, date for التوقيت, checkbox for تم الفحص, rich_text for ملاحظات). Use this whenever organizing tasks, plans, content calendars, or trackers.',
+      inputSchema: z.object({
+        parentPageId: z.string().min(4),
+        title: z.string().min(1),
+        isInline: z.boolean().default(true),
+        properties: z.array(propertyDefSchema).min(1)
+      }),
+      execute: async (params) => notionCreateDatabase(params)
+    }),
+
+    notionGetDatabase: tool({
+      description:
+        'Inspect a Notion database schema (all property names, types, and select options) and list its existing rows.',
+      inputSchema: z.object({
+        databaseId: z.string().min(4),
+        pageSize: z.number().int().min(1).max(50).default(25)
+      }),
+      execute: async (params) => notionGetDatabaseSchemaAndRows(params)
+    }),
+
+    notionUpdateDatabaseSchema: tool({
+      description:
+        'Add or update Properties (columns such as التوقيت date, تم الفحص checkbox, الحالة select, الأولوية select) on an existing Notion database.',
+      inputSchema: z.object({
+        databaseId: z.string().min(4),
+        properties: z.array(propertyDefSchema).min(1)
+      }),
+      execute: async (params) => notionUpdateDatabaseSchema(params)
+    }),
+
+    notionUpsertDatabaseRow: tool({
+      description:
+        'Create a new row in a Notion database OR update an existing row, filling EVERY property cleanly with a flat key-value object (e.g. { "المهمة": "...", "الحالة": "قيد التنفيذ", "الأولوية": "عالية", "التوقيت": "2027-01-02", "تم الفحص": false, "ملاحظات": "..." }). Always inspect schema with notionGetDatabase first so property names match.',
+      inputSchema: z.object({
+        databaseId: z.string().optional(),
+        rowPageId: z.string().optional(),
+        values: z.record(z.string(), z.unknown()),
+        blocks: z.array(blockSchema).optional()
+      }),
+      execute: async (params) => notionUpsertDatabaseRow(params)
     }),
 
     notionAppendContent: tool({

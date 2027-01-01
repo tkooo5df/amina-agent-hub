@@ -18,6 +18,24 @@ export interface NotionSimpleBlockInput {
   checked?: boolean;
 }
 
+export type NotionPropertyType =
+  | 'title'
+  | 'rich_text'
+  | 'number'
+  | 'select'
+  | 'multi_select'
+  | 'date'
+  | 'checkbox'
+  | 'url'
+  | 'email'
+  | 'phone_number';
+
+export interface NotionPropertyDefInput {
+  name: string;
+  type: NotionPropertyType;
+  options?: Array<{ name: string; color?: string }>;
+}
+
 function getNotionApiKey(): string {
   return (process.env.NOTION_API_KEY || '').trim();
 }
@@ -110,6 +128,121 @@ function extractBlockText(block: any): string {
   return rich.map((r: any) => r?.plain_text || '').join('');
 }
 
+function buildNotionPropertySchema(defs: NotionPropertyDefInput[]): Record<string, unknown> {
+  const schema: Record<string, unknown> = {};
+  let hasTitle = false;
+
+  for (const def of defs) {
+    const name = String(def.name || '').trim();
+    if (!name) continue;
+    if (def.type === 'title') {
+      hasTitle = true;
+      schema[name] = { title: {} };
+    } else if (def.type === 'select') {
+      schema[name] = {
+        select: {
+          options: (def.options || []).map((o) => ({
+            name: String(o.name).trim(),
+            ...(o.color ? { color: o.color } : {})
+          }))
+        }
+      };
+    } else if (def.type === 'multi_select') {
+      schema[name] = {
+        multi_select: {
+          options: (def.options || []).map((o) => ({
+            name: String(o.name).trim(),
+            ...(o.color ? { color: o.color } : {})
+          }))
+        }
+      };
+    } else {
+      schema[name] = { [def.type]: {} };
+    }
+  }
+
+  if (!hasTitle) {
+    schema['المهمة'] = { title: {} };
+  }
+
+  return schema;
+}
+
+function formatPropertyValueForNotion(propType: string, rawVal: unknown): unknown {
+  if (rawVal === undefined || rawVal === null) return undefined;
+
+  switch (propType) {
+    case 'title':
+      return { title: [{ type: 'text', text: { content: String(rawVal).slice(0, 2000) } }] };
+    case 'rich_text':
+      return { rich_text: [{ type: 'text', text: { content: String(rawVal).slice(0, 2000) } }] };
+    case 'number': {
+      const n = Number(rawVal);
+      return Number.isFinite(n) ? { number: n } : undefined;
+    }
+    case 'checkbox':
+      return { checkbox: rawVal === true || rawVal === 'true' || rawVal === 1 };
+    case 'select': {
+      const s = String(rawVal).trim();
+      return s ? { select: { name: s } } : undefined;
+    }
+    case 'status': {
+      const s = String(rawVal).trim();
+      return s ? { status: { name: s } } : undefined;
+    }
+    case 'multi_select': {
+      const arr = Array.isArray(rawVal)
+        ? rawVal
+        : String(rawVal)
+            .split(/[,،]+/)
+            .map((x) => x.trim())
+            .filter(Boolean);
+      return { multi_select: arr.map((name) => ({ name: String(name).trim() })) };
+    }
+    case 'date': {
+      if (typeof rawVal === 'object' && rawVal !== null && 'start' in (rawVal as any)) {
+        return { date: rawVal };
+      }
+      const s = String(rawVal).trim();
+      return s ? { date: { start: s } } : undefined;
+    }
+    case 'url': {
+      const s = String(rawVal).trim();
+      return s ? { url: s } : undefined;
+    }
+    case 'email': {
+      const s = String(rawVal).trim();
+      return s ? { email: s } : undefined;
+    }
+    case 'phone_number': {
+      const s = String(rawVal).trim();
+      return s ? { phone_number: s } : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function simplifyNotionProperties(props: Record<string, any>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, prop] of Object.entries(props || {})) {
+    const t = prop?.type;
+    if (!t) continue;
+    if (t === 'title') out[key] = (prop.title || []).map((x: any) => x?.plain_text || '').join('');
+    else if (t === 'rich_text') out[key] = (prop.rich_text || []).map((x: any) => x?.plain_text || '').join('');
+    else if (t === 'number') out[key] = prop.number;
+    else if (t === 'checkbox') out[key] = Boolean(prop.checkbox);
+    else if (t === 'select') out[key] = prop.select?.name || null;
+    else if (t === 'status') out[key] = prop.status?.name || null;
+    else if (t === 'multi_select') out[key] = (prop.multi_select || []).map((x: any) => x?.name);
+    else if (t === 'date') out[key] = prop.date?.start || null;
+    else if (t === 'url') out[key] = prop.url || null;
+    else if (t === 'email') out[key] = prop.email || null;
+    else if (t === 'phone_number') out[key] = prop.phone_number || null;
+  }
+  return out;
+}
+
 export async function notionSearch(params: {
   query?: string;
   filterType?: 'page' | 'database';
@@ -164,6 +297,7 @@ export async function notionReadPage(params: { pageId: string }) {
     id: pageRes.data.id,
     title: extractTitle(pageRes.data),
     url: pageRes.data.url,
+    properties: simplifyNotionProperties(pageRes.data.properties || {}),
     lastEditedTime: pageRes.data.last_edited_time,
     blocks
   };
@@ -267,4 +401,177 @@ export async function notionUpdateBlockOrTitle(params: {
   }
 
   return { ok: false, error: 'Provide either (pageId + newTitle) or (blockId + text)' };
+}
+
+export async function notionCreateDatabase(params: {
+  parentPageId: string;
+  title: string;
+  properties: NotionPropertyDefInput[];
+  isInline?: boolean;
+}) {
+  const parentPageId = params.parentPageId.trim();
+  if (!parentPageId) return { ok: false, error: 'parentPageId is required' };
+
+  const schema = buildNotionPropertySchema(params.properties || []);
+  const res = await notionRequest<any>('/databases', {
+    method: 'POST',
+    body: {
+      parent: { type: 'page_id', page_id: parentPageId },
+      title: [{ type: 'text', text: { content: params.title.trim() || 'جدول المهام' } }],
+      is_inline: params.isInline ?? true,
+      properties: schema
+    }
+  });
+  if (!res.ok) return res;
+
+  return {
+    ok: true,
+    databaseId: res.data.id,
+    url: res.data.url,
+    title: params.title,
+    properties: Object.keys(res.data.properties || {})
+  };
+}
+
+export async function notionGetDatabaseSchemaAndRows(params: {
+  databaseId: string;
+  pageSize?: number;
+}) {
+  const databaseId = params.databaseId.trim();
+  if (!databaseId) return { ok: false, error: 'databaseId is required' };
+
+  const [dbRes, queryRes] = await Promise.all([
+    notionRequest<any>(`/databases/${encodeURIComponent(databaseId)}`),
+    notionRequest<any>(`/databases/${encodeURIComponent(databaseId)}/query`, {
+      method: 'POST',
+      body: { page_size: Math.min(50, Math.max(1, params.pageSize ?? 25)) }
+    })
+  ]);
+
+  if (!dbRes.ok) return dbRes;
+
+  const schema: Record<string, { type: string; options?: string[] }> = {};
+  for (const [name, def] of Object.entries((dbRes.data?.properties || {}) as Record<string, any>)) {
+    const type = String(def?.type || '');
+    const opts =
+      type === 'select'
+        ? (def.select?.options || []).map((o: any) => o.name)
+        : type === 'multi_select'
+        ? (def.multi_select?.options || []).map((o: any) => o.name)
+        : type === 'status'
+        ? (def.status?.options || []).map((o: any) => o.name)
+        : undefined;
+    schema[name] = { type, ...(opts ? { options: opts } : {}) };
+  }
+
+  const rows = (queryRes.data?.results || []).map((page: any) => ({
+    rowId: page.id,
+    url: page.url,
+    properties: simplifyNotionProperties(page.properties || {})
+  }));
+
+  return {
+    ok: true,
+    databaseId: dbRes.data.id,
+    title: extractTitle(dbRes.data),
+    url: dbRes.data.url,
+    schema,
+    rowCount: rows.length,
+    rows
+  };
+}
+
+export async function notionUpdateDatabaseSchema(params: {
+  databaseId: string;
+  properties: NotionPropertyDefInput[];
+}) {
+  const databaseId = params.databaseId.trim();
+  if (!databaseId) return { ok: false, error: 'databaseId is required' };
+
+  const schema = buildNotionPropertySchema(params.properties || []);
+  // Remove auto-added 'المهمة' if caller didn't include a title property when patching an existing DB
+  if (!params.properties.some((p) => p.type === 'title')) {
+    delete schema['المهمة'];
+  }
+
+  const res = await notionRequest<any>(`/databases/${encodeURIComponent(databaseId)}`, {
+    method: 'PATCH',
+    body: { properties: schema }
+  });
+  if (!res.ok) return res;
+
+  return {
+    ok: true,
+    databaseId: res.data.id,
+    properties: Object.keys(res.data.properties || {})
+  };
+}
+
+export async function notionUpsertDatabaseRow(params: {
+  databaseId?: string;
+  rowPageId?: string;
+  values: Record<string, unknown>;
+  blocks?: NotionSimpleBlockInput[];
+}) {
+  let targetDbId = params.databaseId?.trim() || '';
+  const rowPageId = params.rowPageId?.trim() || '';
+
+  if (!targetDbId && !rowPageId) {
+    return { ok: false, error: 'Provide databaseId (to create) or rowPageId (to update)' };
+  }
+
+  if (rowPageId && !targetDbId) {
+    const pageInfo = await notionRequest<any>(`/pages/${encodeURIComponent(rowPageId)}`);
+    if (!pageInfo.ok) return pageInfo;
+    targetDbId = String(pageInfo.data?.parent?.database_id || '');
+  }
+
+  let dbProps: Record<string, any> = {};
+  if (targetDbId) {
+    const dbRes = await notionRequest<any>(`/databases/${encodeURIComponent(targetDbId)}`);
+    if (!dbRes.ok) return dbRes;
+    dbProps = dbRes.data?.properties || {};
+  }
+
+  const notionProps: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(params.values || {})) {
+    const propDef = dbProps[key];
+    if (!propDef) continue;
+    const formatted = formatPropertyValueForNotion(propDef.type, val);
+    if (formatted !== undefined) {
+      notionProps[key] = formatted;
+    }
+  }
+
+  if (rowPageId) {
+    const res = await notionRequest<any>(`/pages/${encodeURIComponent(rowPageId)}`, {
+      method: 'PATCH',
+      body: { properties: notionProps }
+    });
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      rowId: res.data.id,
+      url: res.data.url,
+      updatedFields: Object.keys(notionProps)
+    };
+  }
+
+  const body: Record<string, unknown> = {
+    parent: { database_id: targetDbId },
+    properties: notionProps
+  };
+  if (Array.isArray(params.blocks) && params.blocks.length > 0) {
+    body.children = params.blocks.slice(0, 50).map(toNotionBlock);
+  }
+
+  const res = await notionRequest<any>('/pages', { method: 'POST', body });
+  if (!res.ok) return res;
+
+  return {
+    ok: true,
+    rowId: res.data.id,
+    url: res.data.url,
+    filledFields: Object.keys(notionProps)
+  };
 }
